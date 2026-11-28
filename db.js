@@ -70,6 +70,13 @@ const pool = new Pool(
     : { host: '127.0.0.1', port: 5433, database: REQUIRED_DB_NAME, max: 10 }
 );
 
+// منع انهيار الخادم إذا انقطع اتصال خامل في مجمع PostgreSQL (مثل إعادة تشغيل القاعدة)
+if (typeof pool.on === 'function') {
+  pool.on('error', (err) => {
+    console.error('[db] PostgreSQL pool idle client error:', err && err.message ? err.message : err);
+  });
+}
+
 const SCHOOLS = ['GIRLS'];
 
 async function initSchema() {
