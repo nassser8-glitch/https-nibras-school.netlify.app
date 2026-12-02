@@ -1537,6 +1537,203 @@ window.__nibrasMarkBooted = function(){
     .sd-hero-stats { width:100%; }
     .sd-herostat { flex:1 1 0; min-width:0 !important; }
   }
+
+  /* ===== عرض جدول حصص المعلمة الأسبوعي الاحترافي (واجهة المدير — البنات) ===== */
+  .ttw-page{ width: 100%; direction: rtl; }
+  .ttw-hero{
+    background: linear-gradient(135deg, #273b7a 0%, #4b3f8f 55%, #9d3c6b 100%);
+    border-radius: 18px;
+    padding: 18px 22px;
+    color: #fff;
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    box-shadow: 0 8px 24px rgba(39,59,122,.16);
+  }
+  .ttw-hero-main{ display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1 1 280px; }
+  .ttw-avatar{
+    width: 52px; height: 52px; border-radius: 15px; flex-shrink: 0;
+    background: rgba(255,255,255,.18); border: 1.5px solid rgba(255,255,255,.36);
+    display: flex; align-items: center; justify-content: center; font-size: 26px;
+  }
+  .ttw-hero-sub{ font-size: 12px; font-weight: 700; color: rgba(255,255,255,.88); margin-bottom: 2px; }
+  .ttw-hero-name{ font-size: 22px; font-weight: 900; color: #fff; margin: 0 0 8px; line-height: 1.3; word-break: break-word; }
+  .ttw-hero-pills{ display: flex; gap: 8px; flex-wrap: wrap; }
+  .ttw-pill{
+    display: inline-flex; align-items: center; gap: 5px;
+    background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.32);
+    border-radius: 999px; padding: 3px 11px; font-size: 11.5px; font-weight: 800; color: #fff;
+  }
+  .ttw-hero-actions{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .ttw-select{
+    min-width: 210px; max-width: 280px; padding: 8px 12px; border-radius: 10px;
+    border: 1.5px solid rgba(255,255,255,.45); background: rgba(255,255,255,.96);
+    color: #172554; font-family: inherit; font-size: 13px; font-weight: 800;
+  }
+  .ttw-hero-btn{
+    padding: 8px 13px; border-radius: 10px; font-size: 12.5px; font-weight: 800;
+    border: 1.5px solid rgba(255,255,255,.4); background: rgba(255,255,255,.16);
+    color: #fff !important; text-decoration: none; cursor: pointer; font-family: inherit;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .ttw-hero-btn:hover{ background: rgba(255,255,255,.28); }
+  .ttw-scroll-hint{
+    display: none; align-items: center; justify-content: center; gap: 6px;
+    font-size: 11.5px; font-weight: 700; color: #475569; background: #f8fafc;
+    border: 1px solid #e2e8f0; border-radius: 10px; padding: 6px 12px; margin-bottom: 8px;
+  }
+  .ttw-wrap{
+    background: #fff;
+    border: 1.5px solid #e2e8f0;
+    border-radius: 16px;
+    box-shadow: 0 6px 20px rgba(15,23,42,.06);
+    overflow: hidden;
+  }
+  .ttw-scroll{ width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .ttw-table{
+    width: 100%;
+    min-width: 820px;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+    direction: rtl;
+  }
+  .ttw-table thead th{
+    background: #1e3a6e;
+    color: #fff;
+    font-weight: 800;
+    font-size: 13.5px;
+    padding: 12px 10px;
+    text-align: center;
+    border-bottom: 2px solid #cbd5e1;
+    border-inline-start: 1px solid rgba(255,255,255,.16);
+    white-space: nowrap;
+  }
+  .ttw-table thead th.ttw-period-th{
+    width: 128px;
+    background: #172554;
+    border-inline-start: none;
+    position: sticky;
+    right: 0;
+    z-index: 3;
+  }
+  .ttw-table thead th.ttw-day-today{ background: #9d174d; }
+  .ttw-today-badge{
+    background: rgba(255,255,255,.24); color: #fff; border-radius: 999px;
+    padding: 1px 8px; font-size: 10.5px; font-weight: 800; margin-inline-start: 5px;
+  }
+  .ttw-period-col{
+    width: 128px;
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    background: #f1f5f9;
+    border-inline-end: 2px solid #cbd5e1;
+    border-bottom: 1px solid #e2e8f0;
+    padding: 10px 8px;
+    text-align: center;
+    vertical-align: middle;
+  }
+  .ttw-pnum{
+    background: #1e3a6e; color: #fff; font-weight: 900; font-size: 11.5px;
+    padding: 2px 9px; border-radius: 999px; display: inline-block;
+  }
+  .ttw-pname{ font-weight: 800; font-size: 12.5px; color: #1e293b; margin-top: 4px; }
+  .ttw-ptime{
+    font-size: 11px; color: #475569; font-weight: 600; margin-top: 3px;
+    direction: ltr; unicode-bidi: isolate;
+  }
+  .ttw-cell{
+    padding: 8px;
+    border-bottom: 1px solid #e2e8f0;
+    border-inline-start: 1px solid #e2e8f0;
+    vertical-align: top;
+    background: #fff;
+  }
+  .ttw-cell.ttw-col-today{ background: #fff9fc; }
+  .ttw-table tbody tr:last-child .ttw-period-col,
+  .ttw-table tbody tr:last-child .ttw-cell{ border-bottom: none; }
+  .ttw-lesson{
+    border-radius: 12px;
+    padding: 9px 10px;
+    text-align: right;
+    cursor: pointer;
+    transition: transform .12s ease, box-shadow .12s ease;
+    border: 1px solid var(--ttw-bd, #e2e8f0);
+    border-inline-start: 4px solid var(--ttw-acc, #3b82f6);
+    background: var(--ttw-bg, #f8fafc);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .ttw-lesson:hover{
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(15,23,42,.08);
+  }
+  .ttw-lesson-subj{
+    font-weight: 800;
+    font-size: 13px;
+    color: #172554;
+    line-height: 1.4;
+    white-space: normal;
+    word-break: break-word;
+  }
+  .ttw-lesson-cls{
+    display: inline-block;
+    align-self: flex-start;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #831843;
+    background: rgba(255,255,255,.92);
+    border: 1px solid #fbcfe8;
+    border-radius: 8px;
+    padding: 2px 8px;
+    line-height: 1.35;
+    white-space: normal;
+    word-break: break-word;
+  }
+  .ttw-lesson-time{
+    font-size: 11px;
+    font-weight: 600;
+    color: #475569;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    direction: ltr;
+    unicode-bidi: isolate;
+    align-self: flex-start;
+  }
+  .ttw-slot-empty{
+    text-align: center; color: #cbd5e1; font-size: 16px;
+    padding: 16px 4px; user-select: none;
+  }
+  .ttw-empty{
+    background: #fff;
+    border: 1.5px dashed #cbd5e1;
+    border-radius: 16px;
+    padding: 40px 20px;
+    text-align: center;
+    box-shadow: 0 4px 14px rgba(15,23,42,.04);
+  }
+  .ttw-empty-ico{ font-size: 42px; margin-bottom: 10px; }
+  .ttw-empty-title{ font-size: 17px; font-weight: 900; color: #172554; margin: 0 0 6px; }
+  .ttw-empty-sub{ font-size: 13px; color: #64748b; margin: 0 0 16px; line-height: 1.7; }
+  @media (max-width: 960px){
+    .ttw-scroll-hint{ display: flex; }
+  }
+  @media (max-width: 768px){
+    .ttw-hero{ padding: 14px 16px; }
+    .ttw-hero-name{ font-size: 18px; }
+    .ttw-hero-actions{ width: 100%; }
+    .ttw-hero-actions .ttw-select{ width: 100%; max-width: 100%; }
+    .ttw-table thead th.ttw-period-th,
+    .ttw-period-col{ width: 106px; padding: 8px 6px; }
+    .ttw-lesson{ padding: 8px; }
+    .ttw-lesson-subj{ font-size: 12.5px; }
+  }
 </style>
 </head>
 <body>
@@ -5414,6 +5611,7 @@ function renderLayout(user, hash){
   else if(page === 'my-points' && user.role === 'STUDENT') pageHtml = renderMyPoints();
   else if(page.startsWith('activity/') && user.role !== 'STUDENT') pageHtml = renderActivityDetail(page.split('/')[1]);
   else if(page.startsWith('teacher/') && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'ADMINISTRATIVE' || user.role === 'SCHOOL_AGENT')) pageHtml = renderTeacherPage(page.split('/')[1]);
+  else if(page.startsWith('teacher-timetable/') && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'ADMINISTRATIVE' || user.role === 'SCHOOL_AGENT')) pageHtml = renderTeacherTimetablePage(decodeURIComponent(page.slice('teacher-timetable/'.length)));
   else if(page === 'guide-msgs' && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'COUNSELOR')) pageHtml = renderGuideMsgs();
   else if(page === 'settings') pageHtml = renderSettings();
   else if(page === 'daily-msg') pageHtml = renderDailyMsg();
@@ -14884,100 +15082,206 @@ function showTeacherLessonDetail(btn){
   </div>`;
   box.scrollIntoView({ behavior:'smooth', block:'nearest' });
 }
-function openTeacherTimetableModal(teacherId){
-  const cur = currentUser();
-  if(!cur || (cur.role !== 'ADMIN' && cur.role !== 'AGENT' && cur.role !== 'ADMINISTRATIVE' && cur.role !== 'SCHOOL_AGENT')) return;
-  const d = loadDB();
-  const teacher = userById(teacherId);
-  if(!teacher || teacher.role !== 'TEACHER') return;
-  const tt = (d.timetable || {})[teacherId] || {};
+function buildTeacherWeeklyCardHTML(teacher, d, opts){
+  opts = opts || {};
+  if(!teacher) return '';
+  const tt = ((d && d.timetable) || {})[teacher.id] || {};
   const times = (typeof lessonTimes === 'function' ? lessonTimes() : null);
   const periodsCfg = (times && Array.isArray(times.periods)) ? times.periods : [];
-  const baseDays = [
-    ...(tt.SUNDAY && Object.values(tt.SUNDAY).some(c => c && !c._del && (c.subject || c.classId)) ? [{ key:'SUNDAY', label:'الأحد', dow:0 }] : []),
-    ...TIMETABLE_DAYS,
+  const validCell = c => !!(c && !c._del && (c.subject || c.classId));
+
+  const dayPalettes = {
+    SUNDAY:    { bg:'#eef2ff', bd:'#c7d2fe', acc:'#4f46e5' },
+    MONDAY:    { bg:'#f0f9ff', bd:'#bae6fd', acc:'#0284c7' },
+    TUESDAY:   { bg:'#f0fdfa', bd:'#99f6e4', acc:'#0d9488' },
+    WEDNESDAY: { bg:'#fdf2f8', bd:'#fbcfe8', acc:'#be185d' },
+    THURSDAY:  { bg:'#fffbeb', bd:'#fde68a', acc:'#d97706' },
+    FRIDAY:    { bg:'#f5f3ff', bd:'#ddd6fe', acc:'#7c3aed' },
+  };
+
+  const days = [
+    { key:'SUNDAY',    label:'الأحد',    dow:0 },
+    { key:'MONDAY',    label:'الإثنين',  dow:1 },
+    { key:'TUESDAY',   label:'الثلاثاء', dow:2 },
+    { key:'WEDNESDAY', label:'الأربعاء', dow:3 },
+    { key:'THURSDAY',  label:'الخميس',   dow:4 },
   ];
-  const todayDow = new Date().getDay();
-  const rows = [];
-  baseDays.forEach(day => {
-    const dayCells = tt[day.key] || {};
-    const pKeys = Object.keys(dayCells)
-      .map(Number)
-      .filter(n => Number.isFinite(n) && n >= 1)
-      .sort((a, b) => a - b);
-    pKeys.forEach(p => {
-      const cell = dayCells[p];
-      if(!cell || cell._del) return;
-      if(!cell.subject && !cell.classId) return;
-      const clsObj = cell.classId ? classById(cell.classId) : null;
-      const clsTxt = clsObj ? classLabel(clsObj) : '—';
-      const pName = (typeof TIMETABLE_PERIOD_NAMES !== 'undefined' && TIMETABLE_PERIOD_NAMES[p - 1]) ? TIMETABLE_PERIOD_NAMES[p - 1] : String(p);
-      const pTimeObj = periodsCfg[p - 1];
-      const timeTxt = (pTimeObj && typeof lessonMinToHm === 'function')
-        ? `${lessonMinToHm(pTimeObj.start)} – ${lessonMinToHm(pTimeObj.end)}`
-        : '—';
-      rows.push({
-        dayKey: day.key,
-        dayLabel: day.label,
-        isToday: day.dow === todayDow,
-        period: p,
-        periodName: pName,
-        timeTxt,
-        subject: cell.subject || '—',
-        clsTxt,
-      });
+  const hasFriday = tt.FRIDAY && Object.values(tt.FRIDAY).some(validCell);
+  if(hasFriday) days.push({ key:'FRIDAY', label:'الجمعة', dow:5 });
+
+  let totalLessons = 0;
+  let teachingDaysCount = 0;
+  const distinctClasses = new Set();
+  const recordedPeriods = [];
+
+  days.forEach(day => {
+    const cells = tt[day.key] || {};
+    let dayHas = false;
+    Object.keys(cells).forEach(k => {
+      const pNum = Number(k);
+      if(Number.isFinite(pNum) && pNum >= 1 && validCell(cells[k])){
+        recordedPeriods.push(pNum);
+        totalLessons++;
+        dayHas = true;
+        if(cells[k].classId) distinctClasses.add(cells[k].classId);
+      }
     });
+    if(dayHas) teachingDaysCount++;
   });
 
-  const oldOv = document.querySelector('.modal-overlay');
-  if(oldOv) oldOv.remove();
-  const overlay = document.createElement('div');
-  overlay.className = 'modal-overlay';
-  const bodyHtml = !rows.length
-    ? `<div style="padding:28px 16px;text-align:center;color:#64748b;font-weight:700;font-size:14px">لا يوجد جدول حصص مسجل لهذه المعلمة</div>`
-    : `<div id="teacherTtLessonDetail" style="display:none;margin-bottom:12px;padding:12px;border-radius:12px;background:#fff;border:1.5px solid #fbcfe8;border-inline-start:4px solid #db2777"></div>
-       <div class="table-card" style="border:1px solid #fce7f3">
-         <table class="data-table">
-           <thead>
-             <tr>
-               <th>اليوم</th>
-               <th>الحصة</th>
-               <th>الوقت</th>
-               <th>المادة</th>
-               <th>الفصل</th>
-             </tr>
-           </thead>
-           <tbody>
-             ${rows.map(r => `<tr style="cursor:pointer;${r.isToday ? 'background:#fdf2f8;' : ''}"
-               data-day="${escapeHtml(r.dayLabel)}"
-               data-period="${r.period}"
-               data-period-name="${escapeHtml(r.periodName)}"
-               data-time="${escapeHtml(r.timeTxt)}"
-               data-subject="${escapeHtml(r.subject)}"
-               data-cls="${escapeHtml(r.clsTxt)}"
-               data-teacher="${escapeHtml(teacher.name || '')}"
-               onclick="showTeacherLessonDetail(this)"
-               title="اضغط لعرض تفاصيل الحصة">
-               <td style="font-weight:800;color:${r.isToday ? '#db2777' : '#1f2937'}">${escapeHtml(r.dayLabel)}${r.isToday ? ' <span style="font-size:10px;background:#db2777;color:#fff;padding:1px 6px;border-radius:999px">اليوم</span>' : ''}</td>
-               <td><b>${escapeHtml(r.periodName)}</b> (${r.period})</td>
-               <td style="white-space:nowrap;font-size:12.5px;color:#475569">${escapeHtml(r.timeTxt)}</td>
-               <td style="font-weight:700;color:#831843">${escapeHtml(r.subject)}</td>
-               <td>${escapeHtml(r.clsTxt)}</td>
-             </tr>`).join('')}
-           </tbody>
-         </table>
-       </div>
-       <div class="small muted" style="margin-top:8px">اضغط على أي حصة لعرض تفاصيلها الكاملة · إجمالي الحصص المسجلة: <b>${rows.length}</b></div>`;
+  if(totalLessons === 0){
+    const backBtn = opts.showEmptyBackBtn
+      ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          <a href="#/teacher/${escapeHtml(teacher.id)}" class="btn-primary" style="text-decoration:none">← العودة لملف المعلمة</a>
+          <a href="#/teachers-schedule" class="btn-secondary" style="text-decoration:none">📋 جميع المعلمات</a>
+        </div>`
+      : '';
+    return `<div class="ttw-empty" dir="rtl">
+      <div class="ttw-empty-ico">🗓️</div>
+      <h3 class="ttw-empty-title">لا يوجد جدول حصص مسجّل لهذه المعلمة حتى الآن</h3>
+      <p class="ttw-empty-sub">عند قيام المعلمة بتسجيل حصصها من صفحة «جدولي»، سيظهر جدولها الأسبوعي منسقًا هنا تلقائيًا.</p>
+      ${backBtn}
+    </div>`;
+  }
 
-  overlay.innerHTML = `<div class="modal-box" style="max-width:740px;width:96vw;max-height:90vh;overflow-y:auto;border-top:5px solid #db2777">
-    <div class="modal-head">
-      <h3>👁 جدول الحصص — ${escapeHtml(teacher.name || '')}</h3>
-      <button type="button" class="modal-close" onclick="closeDetails()">✕</button>
+  const defaultPCount = (typeof TIMETABLE_PERIOD_NAMES !== 'undefined' && Array.isArray(TIMETABLE_PERIOD_NAMES)) ? TIMETABLE_PERIOD_NAMES.length : 7;
+  const maxPeriod = Math.max(defaultPCount, ...recordedPeriods);
+  const periods = [];
+  for(let p = 1; p <= maxPeriod; p++) periods.push(p);
+
+  const todayDow = new Date().getDay();
+  const dayHeaders = days.map(day => {
+    const isToday = day.dow === todayDow;
+    return `<th class="${isToday ? 'ttw-day-today' : ''}">${escapeHtml(day.label)}${isToday ? '<span class="ttw-today-badge">اليوم</span>' : ''}</th>`;
+  }).join('');
+
+  const bodyRows = periods.map(p => {
+    const pName = (typeof TIMETABLE_PERIOD_NAMES !== 'undefined' && TIMETABLE_PERIOD_NAMES[p - 1]) ? TIMETABLE_PERIOD_NAMES[p - 1] : ('الحصة ' + p);
+    const pt = periodsCfg[p - 1];
+    const timeTxt = (pt && typeof lessonMinToHm === 'function') ? `${lessonMinToHm(pt.start)} – ${lessonMinToHm(pt.end)}` : '';
+    const dayTds = days.map(day => {
+      const isToday = day.dow === todayDow;
+      const pal = dayPalettes[day.key] || dayPalettes.MONDAY;
+      const cell = (tt[day.key] || {})[p];
+      if(!validCell(cell)){
+        return `<td class="ttw-cell ${isToday ? 'ttw-col-today' : ''}"><div class="ttw-slot-empty">—</div></td>`;
+      }
+      const clsObj = cell.classId ? (typeof classById === 'function' ? classById(cell.classId) : (d.classes || []).find(c => c.id === cell.classId)) : null;
+      const clsTxt = clsObj ? classLabel(clsObj) : '—';
+      const subj = cell.subject || '—';
+      return `<td class="ttw-cell ${isToday ? 'ttw-col-today' : ''}">
+        <div class="ttw-lesson"
+          style="--ttw-bg:${pal.bg};--ttw-bd:${pal.bd};--ttw-acc:${pal.acc}"
+          data-day="${escapeHtml(day.label)}"
+          data-period="${p}"
+          data-period-name="${escapeHtml(pName)}"
+          data-time="${escapeHtml(timeTxt || '—')}"
+          data-subject="${escapeHtml(subj)}"
+          data-cls="${escapeHtml(clsTxt)}"
+          data-teacher="${escapeHtml(teacher.name || '')}"
+          onclick="showTeacherLessonDetail(this)"
+          title="اضغط لعرض تفاصيل الحصة">
+          <div class="ttw-lesson-subj">${escapeHtml(subj)}</div>
+          <div class="ttw-lesson-cls">🏫 ${escapeHtml(clsTxt)}</div>
+          ${timeTxt ? `<div class="ttw-lesson-time">🕒 ${escapeHtml(timeTxt)}</div>` : ''}
+        </div>
+      </td>`;
+    }).join('');
+    return `<tr>
+      <td class="ttw-period-col">
+        <span class="ttw-pnum">${p}</span>
+        <div class="ttw-pname">${escapeHtml(pName)}</div>
+        ${timeTxt ? `<div class="ttw-ptime">${escapeHtml(timeTxt)}</div>` : ''}
+      </td>
+      ${dayTds}
+    </tr>`;
+  }).join('');
+
+  return `
+  <div id="teacherTtLessonDetail" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:14px;background:#fff;border:1.5px solid #fbcfe8;border-inline-start:4px solid #be185d;box-shadow:0 4px 12px rgba(15,23,42,.06)"></div>
+  <div class="ttw-scroll-hint">↔ مرّر الجدول أفقيًا لعرض جميع الأيام</div>
+  <div class="ttw-wrap">
+    <div class="ttw-scroll">
+      <table class="ttw-table">
+        <thead>
+          <tr>
+            <th class="ttw-period-th">الحصة</th>
+            ${dayHeaders}
+          </tr>
+        </thead>
+        <tbody>${bodyRows}</tbody>
+      </table>
     </div>
-    ${bodyHtml}
+  </div>
+  <div class="small muted" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+    <span>💡 اضغط على أي حصة لعرض تفاصيلها الكاملة</span>
+    <span>إجمالي الحصص الأسبوعية: <b>${totalLessons}</b> حصة · أيام التدريس: <b>${teachingDaysCount}</b> · الفصول: <b>${distinctClasses.size}</b></span>
   </div>`;
-  overlay.onclick = e => { if(e.target === overlay) closeDetails(); };
-  document.body.appendChild(overlay);
+}
+function renderTeacherTimetablePage(teacherId){
+  const cur = currentUser();
+  if(!cur || !canViewTeachersSchedule(cur)) return '<h1 class="page-title">غير متاح</h1>';
+  const d = loadDB();
+  const teacher = userById(teacherId);
+  if(!teacher || teacher.role !== 'TEACHER'){
+    return `<div class="ttw-page" dir="rtl">
+      <div class="ttw-empty">
+        <div class="ttw-empty-ico">⚠️</div>
+        <h3 class="ttw-empty-title">المعلمة غير موجودة</h3>
+        <p class="ttw-empty-sub">تعذر العثور على بيانات هذه المعلمة.</p>
+        <a href="#/users" class="btn-primary" style="text-decoration:none">← العودة إلى المعلمات</a>
+      </div>
+    </div>`;
+  }
+  const teachers = (d.users || [])
+    .filter(u => u && u.role === 'TEACHER' && u.active !== false)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+  const tt = (d.timetable || {})[teacher.id] || {};
+  const validCell = c => !!(c && !c._del && (c.subject || c.classId));
+  const countDays = ['SUNDAY','MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY'];
+  let weekCnt = 0, daysCnt = 0;
+  const clsSet = new Set();
+  countDays.forEach(dk => {
+    const cells = tt[dk] || {};
+    let has = false;
+    Object.values(cells).forEach(c => {
+      if(validCell(c)){ weekCnt++; has = true; if(c.classId) clsSet.add(c.classId); }
+    });
+    if(has) daysCnt++;
+  });
+  const teacherOpts = teachers.map(t => `<option value="${escapeHtml(t.id)}" ${t.id === teacher.id ? 'selected' : ''}>${escapeHtml(t.name || t.username || '')}</option>`).join('');
+  return `<div class="ttw-page" dir="rtl">
+    <div class="ttw-hero">
+      <div class="ttw-hero-main">
+        <div class="ttw-avatar">👩‍🏫</div>
+        <div style="min-width:0">
+          <div class="ttw-hero-sub">🗓 الجدول الأسبوعي لحصص المعلمة</div>
+          <h1 class="ttw-hero-name">${escapeHtml(teacher.name || teacher.username || '')}</h1>
+          <div class="ttw-hero-pills">
+            <span class="ttw-pill">📚 ${weekCnt} حصة أسبوعياً</span>
+            <span class="ttw-pill">🗓 ${daysCnt} أيام تدريس</span>
+            <span class="ttw-pill">🏫 ${clsSet.size} فصول</span>
+          </div>
+        </div>
+      </div>
+      <div class="ttw-hero-actions">
+        ${teachers.length > 1 ? `<select class="ttw-select" aria-label="اختيار معلمة" onchange="if(this.value) location.hash='#/teacher-timetable/'+encodeURIComponent(this.value)">${teacherOpts}</select>` : ''}
+        ${weekCnt > 0 ? `<button type="button" class="ttw-hero-btn" onclick="printAtsSchedule()">🖨 طباعة</button>` : ''}
+        <a href="#/teacher/${escapeHtml(teacher.id)}" class="ttw-hero-btn">👁 ملف المعلمة</a>
+        <a href="#/teachers-schedule" class="ttw-hero-btn">📋 كل المعلمات</a>
+      </div>
+    </div>
+    <div id="atsPrintArea">
+      <div id="atsPrintHeading" style="display:none">الجدول الأسبوعي للمعلمة — ${escapeHtml(teacher.name || teacher.username || '')}</div>
+      ${buildTeacherWeeklyCardHTML(teacher, d, { showEmptyBackBtn: true })}
+    </div>
+  </div>`;
+}
+function openTeacherTimetableModal(teacherId){
+  const cur = currentUser();
+  if(!cur || !canViewTeachersSchedule(cur)) return;
+  if(!teacherId) return;
+  location.hash = '#/teacher-timetable/' + encodeURIComponent(teacherId);
 }
 function renderTeacherPage(teacherId){
   const d = loadDB();
@@ -15042,7 +15346,7 @@ function renderTeacherPage(teacherId){
   </div>
   ${(cur && (cur.role === 'ADMIN' || cur.role === 'AGENT' || cur.role === 'ADMINISTRATIVE' || cur.role === 'SCHOOL_AGENT')) ? `<div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 14px;padding:10px 14px;border-inline-start:4px solid #db2777">
     <div style="font-size:13px;font-weight:700;color:#831843">🏫 ${tl('الفصول') + ' المسندة'}: <b>${assigned.length}</b>${assigned.length ? ' — ' + assigned.map(c => escapeHtml(classLabel(c))).join('، ') : ''}</div>
-    <button type="button" class="btn-primary" style="padding:7px 14px;font-size:13px" onclick="openTeacherTimetableModal('${escapeHtml(teacherId)}')">👁 جدول الحصص</button>
+    <button type="button" class="btn-primary" style="padding:7px 14px;font-size:13px" onclick="openTeacherTimetableModal('${escapeHtml(teacherId)}')">🗓 جدول الحصص الأسبوعي</button>
   </div>` : ''}
   <div style="margin:0 0 14px">
     ${renderAttendanceStatsCards({ absentDays: st.absent, lateDays: st.lateDays, lateMinutes: st.lateMin }, { teacherId })}
@@ -16412,7 +16716,7 @@ function printAtsSchedule(){
   const w = window.open('', '_blank', 'width=1050,height=740');
   if(!w){ alert('اسمح بالنوافذ المنبثقة لطباعة الجدول'); return; }
   w.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + escapeHtml(titleTxt) + '</title>' +
-    '<style>body{font-family:Tahoma,Arial,sans-serif;padding:18px;color:#0f172a;direction:rtl}h2{margin:0 0 12px;color:#172554;font-size:18px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:7px 8px;text-align:center;vertical-align:middle}th{background:#172554;color:#fff;font-weight:700}.muted{color:#64748b;font-size:11px}@media print{body{padding:0}}</style></head><body>' +
+    '<style>@page{size:A4 landscape;margin:10mm}body{font-family:Tahoma,Arial,sans-serif;padding:16px;color:#0f172a;direction:rtl}h2{margin:0 0 12px;color:#172554;font-size:18px}.ttw-scroll-hint,#teacherTtLessonDetail{display:none !important}table{width:100%;border-collapse:collapse;font-size:11.5px;table-layout:fixed}th,td{border:1px solid #cbd5e1;padding:6px 7px;text-align:center;vertical-align:middle}th{background:#172554;color:#fff;font-weight:700}.ttw-lesson{border-radius:8px;padding:6px;text-align:right;border:1px solid #cbd5e1;background:#f8fafc}.ttw-lesson-subj{font-weight:800;font-size:12px;color:#172554}.ttw-lesson-cls{font-size:10.5px;color:#831843;margin-top:2px}.ttw-lesson-time{font-size:10px;color:#475569;margin-top:2px;direction:ltr}.ttw-period-col{background:#f1f5f9;font-weight:800}.muted{color:#64748b;font-size:11px}@media print{body{padding:0}}</style></head><body>' +
     '<h2>' + escapeHtml(titleTxt) + '</h2>' + area.innerHTML + '</body></html>');
   w.document.close();
   setTimeout(() => { try{ w.focus(); w.print(); }catch(e){} }, 250);
@@ -16454,12 +16758,14 @@ function renderAllTeachersSchedule(){
     const tTt = ttAll[t.id] || {};
     let weekCnt = 0;
     let dayCnt = 0;
-    TIMETABLE_DAYS.forEach(day => {
-      const cells = tTt[day.key] || {};
-      for(let p = 1; p <= pNames.length; p++){
+    const countKeys = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'];
+    const pLimit = Math.max(pNames.length, 7);
+    countKeys.forEach(dk => {
+      const cells = tTt[dk] || {};
+      for(let p = 1; p <= pLimit; p++){
         if(validCell(cells[p])){
           weekCnt++;
-          if(day.key === __atsDay) dayCnt++;
+          if(dk === __atsDay) dayCnt++;
         }
       }
     });
@@ -16506,7 +16812,7 @@ function renderAllTeachersSchedule(){
   let printHeading = '🗓 جداول المعلمات';
 
   if(!teachers.length){
-    contentHTML = `<div class="card" style="text-align:center;padding:28px"><p class="muted" style="margin:0">لا يوجد المعلمات مفعّلون بعد.</p></div>`;
+    contentHTML = `<div class="card" style="text-align:center;padding:28px"><p class="muted" style="margin:0">لا توجد معلمات مفعّلات بعد.</p></div>`;
   } else if(__atsMode === 'all'){
     printHeading = '🗓 جداول المعلمات — ' + selDayObj.label;
     const dayTabs = TIMETABLE_DAYS.map(day => {
@@ -16563,7 +16869,7 @@ function renderAllTeachersSchedule(){
     contentHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
       <div class="tt-tabs" style="margin:0">${dayTabs}</div>
-      <div class="muted small">اضغط على اسم المعلمة لعرض جدوله الأسبوعي الكامل</div>
+      <div class="muted small">اضغط على اسم المعلمة لعرض جدولها الأسبوعي الكامل</div>
     </div>
     <div id="atsPrintArea">
       <div id="atsPrintHeading" style="display:none">${escapeHtml(printHeading)}</div>
@@ -16587,56 +16893,32 @@ function renderAllTeachersSchedule(){
     </div>`;
   } else {
     const t = selTeacher;
-    const tTt = t ? (ttAll[t.id] || {}) : {};
     const st = t ? (statsByTeacher.get(t.id) || { weekCnt: 0, dayCnt: 0 }) : { weekCnt: 0, dayCnt: 0 };
-    printHeading = 'الجدول الأسبوعي — ' + (t ? (t.name || t.username || '') : '');
-
-    const dayHeaders = TIMETABLE_DAYS.map(day => {
-      const isToday = day.dow === todayDow;
-      return `<th style="text-align:center;min-width:135px;${isToday ? 'background:#be185d;color:#fff;' : ''}">${day.label}${isToday ? ' (اليوم)' : ''}</th>`;
-    }).join('');
-
-    const weekRows = pNames.map((nm, idx) => {
-      const p = idx + 1;
-      const pt = periodsCfg[idx];
-      const tm = (pt && typeof lessonMinToHm === 'function') ? `<div style="font-size:10.5px;color:#64748b;font-weight:600;margin-top:2px">${lessonMinToHm(pt.start)} – ${lessonMinToHm(pt.end)}</div>` : '';
-      const dayTds = TIMETABLE_DAYS.map(day => {
-        const isToday = day.dow === todayDow;
-        const cell = (tTt[day.key] || {})[p];
-        if(validCell(cell)){
-          const clsTxt = cellClassLabel(cell.classId);
-          return `<td style="text-align:center;background:${isToday ? '#fdf2f8' : '#fff7fb'};border-inline-start:1px solid #e2e8f0">
-            <div style="font-weight:800;font-size:12.5px;color:#172554">${escapeHtml(cell.subject || '—')}</div>
-            ${clsTxt ? `<div style="font-size:11px;color:#475569;margin-top:2px">${escapeHtml(clsTxt)}</div>` : ''}
-          </td>`;
-        }
-        return `<td style="text-align:center;color:#94a3b8;font-size:11.5px;${isToday ? 'background:#fafafa;' : ''}">—</td>`;
-      }).join('');
-      return `<tr>
-        <td style="font-weight:800;color:#172554;white-space:nowrap;background:#f8fafc">الحصة ${escapeHtml(nm)}${tm}</td>
-        ${dayTds}
-      </tr>`;
-    }).join('');
-
-    contentHTML = `
-    <div id="atsPrintArea">
-      <div id="atsPrintHeading" style="display:none">${escapeHtml(printHeading)}</div>
-      ${st.weekCnt === 0 ? `<div class="card" style="background:#fef3c7;border-color:#fde68a;margin-bottom:10px;padding:10px 14px"><p style="margin:0;color:#92400e;font-weight:700">⚠️ لا يوجد جدول حصص مسجّل لهذه المعلمة بعد.</p></div>` : ''}
-      <div class="card table-card" style="padding:0">
-        <div class="tbl-scroll">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width:120px">الحصة</th>
-                ${dayHeaders}
-              </tr>
-            </thead>
-            <tbody>${weekRows}</tbody>
-          </table>
+    printHeading = 'الجدول الأسبوعي للمعلمة — ' + (t ? (t.name || t.username || '') : '');
+    contentHTML = t ? `
+    <div class="ttw-page" dir="rtl">
+      <div class="ttw-hero" style="margin-bottom:12px">
+        <div class="ttw-hero-main">
+          <div class="ttw-avatar">👩‍🏫</div>
+          <div style="min-width:0">
+            <div class="ttw-hero-sub">🗓 الجدول الأسبوعي لحصص المعلمة</div>
+            <h2 class="ttw-hero-name" style="margin:0 0 6px">${escapeHtml(t.name || t.username || '')}</h2>
+            <div class="ttw-hero-pills">
+              <span class="ttw-pill">📚 ${st.weekCnt} حصة أسبوعياً</span>
+              <span class="ttw-pill">🗓 حصص اليوم: ${st.dayCnt}</span>
+            </div>
+          </div>
+        </div>
+        <div class="ttw-hero-actions">
+          <a href="#/teacher-timetable/${escapeHtml(t.id)}" class="ttw-hero-btn">🔎 فتح في صفحة مستقلة</a>
+          <a href="#/teacher/${escapeHtml(t.id)}" class="ttw-hero-btn">👁 ملف المعلمة</a>
         </div>
       </div>
-      <div class="small muted" style="margin-top:8px">إجمالي الحصص الأسبوعية المسجلة: <b>${st.weekCnt}</b> حصة</div>
-    </div>`;
+      <div id="atsPrintArea">
+        <div id="atsPrintHeading" style="display:none">${escapeHtml(printHeading)}</div>
+        ${buildTeacherWeeklyCardHTML(t, d, { embedded: true })}
+      </div>
+    </div>` : '';
   }
 
   return `
