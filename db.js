@@ -8,14 +8,14 @@ const DATABASE_URL = process.env.DATABASE_URL;
 if(!DATABASE_URL && process.env.NODE_ENV === 'production'){ throw new Error('DATABASE_URL is required: set it in the platform environment'); }
 
 // حارس عزل قاعدة البنات: يسمح محلياً بقاعدة الاختبار، وفي Render
-// يسمح فقط بقاعدة Neon الحالية المخصصة للبنات. لا تُقبل أي قاعدة للبنين.
+// يسمح فقط بقاعدة Render PostgreSQL الداخلية المخصصة للبنات. لا تُقبل أي قاعدة للبنين.
 const REQUIRED_DB_NAME = 'nibras_girls_local'; // الاسم المحلي فقط (للتوافق مع الاختبارات القديمة)
 const ALLOWED_DB_HOST = '127.0.0.1';
 const ALLOWED_DB_PORT = '5433';
-const PRODUCTION_DB_NAME = 'neondb';
-const PRODUCTION_DB_HOST = 'ep-bitter-rice-aerhp71v-pooler.c-2.us-east-2.aws.neon.tech';
+const PRODUCTION_DB_NAME = 'nibras_girls_db';
+const PRODUCTION_DB_HOST = 'dpg-dc5j6jkipgvc73ciopa0-a';
 const PRODUCTION_DB_PORT = '5432';
-const FORBIDDEN_DB_NAMES = new Set(['nibras_boys_psay', 'nibras_boys_local']);
+const FORBIDDEN_DB_NAMES = new Set(['nibras_boys_psay', 'nibras_boys_local', 'nibras_boys_db']);
 
 function databaseNameFromUrl(url) {
   try {
@@ -46,10 +46,7 @@ function validateDatabaseUrl(url) {
   if (process.env.NODE_ENV === 'production') {
     const effectivePort = port || PRODUCTION_DB_PORT;
     if (host !== PRODUCTION_DB_HOST || effectivePort !== PRODUCTION_DB_PORT || name !== PRODUCTION_DB_NAME) {
-      throw new Error('Refusing to start: production DATABASE_URL must target the approved girls Neon host, port 5432, database neondb');
-    }
-    if (String(u.searchParams.get('sslmode') || '').toLowerCase() !== 'require') {
-      throw new Error('Refusing to start: production Neon DATABASE_URL must require SSL (sslmode=require)');
+      throw new Error('Refusing to start: production DATABASE_URL must target the approved girls Render internal host, port 5432, database nibras_girls_db');
     }
     return { host, port: effectivePort, name, environment: 'production' };
   }
@@ -72,6 +69,13 @@ const pool = new Pool(
     ? { connectionString: DATABASE_URL, max: 10 }
     : { host: '127.0.0.1', port: 5433, database: REQUIRED_DB_NAME, max: 10 }
 );
+
+// منع انهيار الخادم إذا انقطع اتصال خامل في مجمع PostgreSQL (مثل إعادة تشغيل القاعدة)
+if (typeof pool.on === 'function') {
+  pool.on('error', (err) => {
+    console.error('[db] PostgreSQL pool idle client error:', err && err.message ? err.message : err);
+  });
+}
 
 const SCHOOLS = ['GIRLS'];
 
@@ -276,11 +280,18 @@ async function usersByEmail(email) {
   const r = await pool.query('SELECT * FROM users WHERE lower(email) = lower($1)', [value]);
   return r.rows;
 }
-async function userByUsername(username) {
+async function usersByUsername(username) {
   const value = String(username || '').trim();
-  if (!value) return null;
-  const r = await pool.query('SELECT * FROM users WHERE lower(username) = lower($1)', [value]);
-  return r.rows[0] || null;
+  if (!value) return [];
+  const r = await pool.query(
+    'SELECT * FROM users WHERE lower(username) = lower($1) ORDER BY active DESC, granted DESC, id DESC',
+    [value]
+  );
+  return r.rows;
+}
+async function userByUsername(username) {
+  const rows = await usersByUsername(username);
+  return rows[0] || null;
 }
 async function usernameExists(username) {
   const value = String(username || '').trim();
@@ -1359,7 +1370,7 @@ module.exports = {
   databaseNameFromUrl, validateDatabaseUrl,
   initSchema,
   getFlag, setFlag,
-  userByEmail, usersByEmail, userByUsername, usernameExists, generateUsername, baseUsername,
+  userByEmail, usersByEmail, userByUsername, usersByUsername, usernameExists, generateUsername, baseUsername,
   userById, listUsers, listAllUsers, findDiagnosticUsers, usersForLoginStats, usernamesByIds, countAdmins, insertUser,
   createStudentAccountAndRecord,
   updateUserPasswordHash, updateUserPlainPassword, updateUserProfile, grantUserAccess, clearFirstLogin,

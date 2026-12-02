@@ -1550,6 +1550,29 @@ const SCHOOL_KEY = 'nibras_school_v1';
 const ANNOUNCEMENT_KEY = s => 'nibras_announcement_'+s+'_v1';
 const ANNOUNCEMENT_SENDER_KEY = s => 'nibras_announcement_sender_'+s+'_v1';
 function firstNameOf(name){ return String(name || '').trim().split(/\s+/)[0] || ''; }
+function twoPartNameOf(name){
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if(words.length <= 1) return words[0] || '';
+  const tokens = [];
+  for(let i = 0; i < words.length; i++){
+    if(words[i] === 'عبد' && i + 1 < words.length){
+      tokens.push(words[i] + ' ' + words[i + 1]);
+      i++;
+    } else {
+      tokens.push(words[i]);
+    }
+  }
+  const units = [];
+  for(let i = 0; i < tokens.length; i++){
+    if((tokens[i] === 'بن' || tokens[i] === 'بنت' || tokens[i] === 'ابن') && i + 1 < tokens.length){
+      units.push(tokens[i] + ' ' + tokens[i + 1]);
+      i++;
+    } else {
+      units.push(tokens[i]);
+    }
+  }
+  return units.slice(0, 2).join(' ');
+}
 const ADMIN_MSGS_KEY = s => 'nibras_adminmsgs_'+s+'_v1';
 const SESS_MIRROR_KEY = 'nibras_secure_session_v1';
 const AUTH_API = '/api/auth/';
@@ -1914,6 +1937,18 @@ function __mergeTransfersPull(lArr, sArr){
     if(srvRec && srvRec.solution && x.solution && String(srvRec.status || '') === 'RESOLVED'
        && __transferSolveStamp(x) >= __transferSolveStamp(srvRec)){
       out[idx.get(k)] = copy;
+      continue;
+    }
+    if(srvRec){
+      const mergedViewedBy = Object.assign({}, srvRec.viewedBy || {}, x.viewedBy || {});
+      if(Object.keys(mergedViewedBy).length > 0){
+        srvRec.viewedBy = mergedViewedBy;
+        srvRec.viewedAt = [srvRec.viewedAt, x.viewedAt].filter(Boolean).sort()[0] || srvRec.viewedAt;
+        srvRec.lastViewedAt = [srvRec.lastViewedAt, x.lastViewedAt].filter(Boolean).sort().pop() || srvRec.lastViewedAt;
+      }
+      if(srvRec.status !== 'RESOLVED' && x.status === 'IN_PROGRESS'){
+        srvRec.status = 'IN_PROGRESS';
+      }
     }
   }
   return out;
@@ -3172,16 +3207,24 @@ async function __syncPull(school){
             if(cid) stuCount[cid] = (stuCount[cid] || 0) + 1;
           });
           const seenKeys = new Set();
-          merged.classes = merged.classes.filter(c => {
-            if(!c || typeof c !== 'object') return false;
-            if(c.deleted) return false;                                  // محذوف في الخادم: لا يُحيا
-            if(!c.gradeId || !gradeIds.has(c.gradeId)) return false;
-            if(!stuCount[c.id] && !serverClassIds.has(c.id)) return false; // شبح محلي فقط
-            const k = c.gradeId + '|' + (c.name||'');
-            if(seenKeys.has(k)) return false;
-            seenKeys.add(k);
-            return true;
-          });
+          const seenIds = new Set();
+          merged.classes = merged.classes
+            .slice()
+            .sort((a,b) => (stuCount[b && b.id]||0) - (stuCount[a && a.id]||0))
+            .filter(c => {
+              if(!c || typeof c !== 'object') return false;
+              if(c.deleted) return false;                                  // محذوف في الخادم: لا يُحيا
+              if(!c.id || !String(c.name || '').trim()) return false;      // فصل فارغ بلا معرف أو اسم
+              if(!c.gradeId || !gradeIds.has(c.gradeId)) return false;
+              if(!stuCount[c.id] && !serverClassIds.has(c.id)) return false; // شبح محلي فقط
+              const cid = String(c.id).trim();
+              if(seenIds.has(cid)) return false;
+              const k = String(c.gradeId) + '|' + String(c.name || '').trim() + '|' + String(c.campus || '');
+              if(seenKeys.has(k)) return false;
+              seenIds.add(cid);
+              seenKeys.add(k);
+              return true;
+            });
         }
       } catch(_){}
       merged._ts = Math.max(__syncTS(server), __syncTS(local), Date.now());
@@ -4138,7 +4181,23 @@ function userById(id){ return loadDB().users.find(u => u.id === id); }
 function getClassesSorted(){
   const d = loadDB();
   const user = currentUser();
-  let classes = d.classes.filter(c => !c.deleted);
+  const students = Array.isArray(d.students) ? d.students : [];
+  const activeCount = {};
+  students.forEach(s => { if(s && s.active && s.classId) activeCount[s.classId] = (activeCount[s.classId] || 0) + 1; });
+  const raw = (Array.isArray(d.classes) ? d.classes : []).filter(c =>
+    c && typeof c === 'object' && !c.deleted && c.id && String(c.name || '').trim() && gradeById(c.gradeId)
+  );
+  const byKey = new Map();
+  const seenIds = new Set();
+  raw.slice().sort((a,b) => (activeCount[b.id]||0) - (activeCount[a.id]||0) || ((b.teacherIds||[]).length - (a.teacherIds||[]).length)).forEach(c => {
+    const cid = String(c.id).trim();
+    if(seenIds.has(cid)) return;
+    const k = String(c.gradeId) + '|' + String(c.name).trim() + '|' + String(c.campus || '');
+    if(byKey.has(k)) return;
+    seenIds.add(cid);
+    byKey.set(k, c);
+  });
+  let classes = Array.from(byKey.values());
   // غير الشموليين (معلم فقط) يرون الفصول المسندة إليهم؛ المدير/الوكيل/المرشدة/الإداري يرون الكل
   if(user && !seesAllClasses(user)){
     const uidStr = String(user.id != null ? user.id : '').trim();
@@ -5213,7 +5272,7 @@ function renderLayout(user, hash){
     ]},
     { title:'المدرسة', items:[
       { href:'#/school-announcements', key:'school-announcements', label:'إعلانات المدرسة' + (studentUnreadAnnCount() > 0 ? ' (' + studentUnreadAnnCount() + ')' : ''), icon:'📢' },
-      { href:'#/weekly-plan', key:'weekly-plan', label:'الخطة الأسبوعية', icon:'📅' },
+      wpIsStudentElementary(user, loadDB()) ? { href:'#/weekly-plan', key:'weekly-plan', label:'الخطة الأسبوعية', icon:'📅' } : null,
       { href:'#/student-leaders', key:'student-leaders', label:'الأوائل', icon:'🏆' },
     ]},
     { title:'النظام', items:[
@@ -5224,12 +5283,14 @@ function renderLayout(user, hash){
     { title:'الإدارة', items:[
       { href:'#/students', key:'students', label:tl('الطالبات'), icon:'👥' },
       { href:'#/classes', key:'classes', label:'الفصول', icon:'🏫' },
+      { href:'#/teachers-schedule', key:'teachers-schedule', label:'جداول المعلمات', icon:'🗓' },
       { href:'#/supervision', key:'supervision', label:'🛡️ الإشراف اليومي', icon:'🛡️' },
     ]},
     { title:'المتابعة', items:[
       { href:'#/attendance', key:'attendance', label:'الحضور والغياب', icon:'✓' },
       { href:'#/reports', key:'reports', label:'التقارير', icon:'▥' },
       { href:'#/notes', key:'notes', label:'الملاحظات', icon:'★' },
+      { href:'#/weekly-plan', key:'weekly-plan', label:'الخطة الأسبوعية', icon:'📅' },
     ]},
     { title:'المدرسة', items:[
       { href:'#/activities', key:'activities', label:'الأنشطة والفعاليات', icon:'🎉' },
@@ -5245,6 +5306,7 @@ function renderLayout(user, hash){
       (user.role === 'ADMIN' || user.role === 'AGENT') ? { href:'#/admins', key:'admins', label:'الإداريون', icon:'🛡' } : null,
       { href:'#/students', key:'students', label:tl('الطالبات'), icon:'👥' },
       { href:'#/classes', key:'classes', label:'الفصول', icon:'🏫' },
+      (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT' || user.role === 'ADMINISTRATIVE') ? { href:'#/teachers-schedule', key:'teachers-schedule', label:'جداول المعلمات', icon:'🗓' } : null,
       (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT') ? { href:'#/supervision', key:'supervision', label:'🛡️ الإشراف اليومي', icon:'🛡️' } : null,
     ]},
     { title:'المتابعة', items:[
@@ -5253,7 +5315,7 @@ function renderLayout(user, hash){
       { href:'#/transfers', key:'transfers', label:'التحويلات', icon:'↔' },
       { href:'#/reports', key:'reports', label:'التقارير', icon:'▥' },
       (user.role === 'TEACHER' || user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT' || user.role === 'ADMINISTRATIVE') ? { href:'#/assignments', key:'assignments', label:'التكليفات', icon:'📝' } : null,
-      (user.role === 'TEACHER') ? { href:'#/weekly-plan', key:'weekly-plan', label:'خطتي الأسبوعية', icon:'📅' } : (user.role === 'ADMIN' ? { href:'#/weekly-plan', key:'weekly-plan', label:'الخطة الأسبوعية', icon:'📅' } : null),
+      (user.role === 'TEACHER') ? (wpTeacherAvailableClasses(user, loadDB()).length > 0 ? { href:'#/weekly-plan', key:'weekly-plan', label:'خطتي الأسبوعية', icon:'📅' } : null) : (wpIsManagerRole(user) ? { href:'#/weekly-plan', key:'weekly-plan', label:'الخطة الأسبوعية', icon:'📅' } : null),
     ]},
     { title:'المدرسة', items:[
       (user.role !== 'STUDENT') ? { href:'#/activities', key:'activities', label:'الأنشطة والفعاليات', icon:'🎉', badge: user.role === 'AGENT' ? pendingPartRequests() : 0 } : null,
@@ -5321,7 +5383,7 @@ function renderLayout(user, hash){
   let pageHtml = '';
   if(page === 'home') pageHtml = (user.role === 'STUDENT') ? renderStudentDashboard() : renderDashboard();
   else if(page === 'school-announcements' && (user.role === 'ADMIN' || user.role === 'STUDENT')) pageHtml = (user.role === 'ADMIN') ? renderSchoolAnnouncementsAdmin() : renderSchoolAnnouncementsStudent();
-  else if(page === 'weekly-plan' && (user.role === 'TEACHER' || user.role === 'ADMIN' || user.role === 'STUDENT')) pageHtml = renderWeeklyPlanPage(user);
+  else if(page === 'weekly-plan' && (user.role === 'TEACHER' || wpIsManagerRole(user) || user.role === 'STUDENT')) pageHtml = renderWeeklyPlanPage(user);
   else if(page === 'students') pageHtml = renderStudents();
   else if(page === 'attendance') pageHtml = renderAttendance();
   else if(page === 'notes'){
@@ -5337,6 +5399,7 @@ function renderLayout(user, hash){
   else if(page === 'transfers') pageHtml = renderTransfers();
   else if(page === 'reports') pageHtml = renderReports();
   else if(page === 'classes') pageHtml = renderClasses();
+  else if(page === 'teachers-schedule' && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT' || user.role === 'ADMINISTRATIVE')) pageHtml = renderAllTeachersSchedule();
   else if(page === 'videos') pageHtml = renderVideos();
   else if(page === 'maintenance' && user.role !== 'STUDENT') pageHtml = renderMaintenance();
   else if(page === 'users' && (user.role === 'ADMIN' || user.role === 'AGENT')) pageHtml = renderUsers();
@@ -5899,10 +5962,12 @@ function revealAdminMsg(id){
   m.revealed = true;
   m.revealedBy = u.name || '';
   m.read = true;
-  // الاطلاع يُسقط الرسالة فوراً للاطَّلاع: تختفي من بطاقات المعلم مباشرة
-  // ولا تعود بعد السحب القادم (نُرفع للخادم فوراً).
-  m.clearedBy = m.clearedBy || {};
-  if(!(u.id in m.clearedBy)) m.clearedBy[u.id] = stamp;
+  // إشعار التحويل: فتح المحتوى يكشفه للقارئ ولا يُخفي البطاقة فوراً؛
+  // الإخفاء يتم فقط عند الضغط على «تم الاطلاع» مع بقاء التحويل نفسه في خانة التحويلات.
+  if(m.senderRole !== 'TRANSFER'){
+    m.clearedBy = m.clearedBy || {};
+    if(!(u.id in m.clearedBy)) m.clearedBy[u.id] = stamp;
+  }
   m.updatedAt = stamp;
   saveAdminMsgsFor(school, arr);
   if(__serverEnabled()) __syncSchedule(school, 0);
@@ -5947,7 +6012,7 @@ function renderGuideMsgs(){
   const all = aliveMsgs(msgSources.map(s => loadAdminMsgsFor(s).map(m => ({ ...m, _school: s }))).flat());
   // المدير يرى جميع الرسائل المرسلة للمعلمين (من أي مرسل)، وغيره يرى رسائله فقط
   const msgs = all.filter(m => (isAdmin ? (m.senderRole !== 'TRANSFER' || adminSeesTransferMsg(m)) : m.senderId === user.id)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
-  const transIn = all.filter(m => m.senderRole === 'TRANSFER' && m.teacherId === user.id && !m.dismissed && (isAdmin ? adminSeesTransferMsg(m) : true)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  const transIn = all.filter(m => m.senderRole === 'TRANSFER' && m.teacherId === user.id && (isAdmin ? adminSeesTransferMsg(m) : true)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   const schoolBadge = (s) => `<span class="badge badge-girls" style="margin-left:6px">${campusLabels[s] || s}</span>`;
   const targetOpts = isAdmin
     ? [`<option value="${active}:ALL">${tl('جميع المعلمين')} (${campusLabels[active]})</option>`]
@@ -6983,6 +7048,7 @@ async function __loadWeeklyPlans(force, weekStartOverride){
   }
 }
 function renderStudentWeeklyPlanBanner(){
+  if(!wpIsStudentElementary(currentUser(), loadDB())) return '';
   if(!__wpCache.loaded && !__wpCache.loading){
     setTimeout(() => __loadWeeklyPlans(false), 0);
   }
@@ -7343,11 +7409,34 @@ function renderWeeklyPlanStudent(){
     </div>
   </div>`;
 }
+const __WP_ELEM_GRADE_IDS = new Set(['b_g1', 'b_g2', 'b_g3', 'b_g4', 'b_g5', 'b_g6']);
+const __WP_ELEM_GRADE_NAMES = new Set([
+  'الأول الابتدائي', 'الثاني الابتدائي', 'الثالث الابتدائي',
+  'الرابع الابتدائي', 'الخامس الابتدائي', 'السادس الابتدائي'
+]);
+function wpIsElementaryGrade(grade){
+  if(!grade || typeof grade !== 'object') return false;
+  if(__WP_ELEM_GRADE_IDS.has(String(grade.id || '').trim())) return true;
+  return __WP_ELEM_GRADE_NAMES.has(String(grade.name || '').trim());
+}
+function wpIsElementaryClass(cls, d){
+  if(!cls || cls.deleted) return false;
+  const grades = (d && Array.isArray(d.grades)) ? d.grades : [];
+  const g = grades.find(x => x && String(x.id) === String(cls.gradeId));
+  return wpIsElementaryGrade(g);
+}
+function wpIsStudentElementary(user, d){
+  if(!user || user.role !== 'STUDENT') return false;
+  const st = (d && Array.isArray(d.students) ? d.students : []).find(s => s && String(s.id) === String(user.id));
+  if(!st || !st.classId) return false;
+  const cls = (d && Array.isArray(d.classes) ? d.classes : []).find(c => c && !c.deleted && String(c.id) === String(st.classId));
+  return wpIsElementaryClass(cls, d);
+}
 function wpTeacherAvailableClasses(user, d){
   const ids = getAssignmentClassIds(user, d);
   const gMap = {};
   (d.grades || []).forEach(g => { if(g && g.id) gMap[g.id] = String(g.name || '').trim(); });
-  return (d.classes || []).filter(c => c && !c.deleted && ids.includes(c.id)).map(c => {
+  return (d.classes || []).filter(c => c && !c.deleted && ids.includes(c.id) && wpIsElementaryClass(c, d)).map(c => {
     const gName = gMap[c.gradeId] || '';
     const cName = String(c.name || '').trim();
     return {
@@ -7772,11 +7861,20 @@ function renderWeeklyPlanAdmin(){
     ${bodyHtml}
   </div>`;
 }
+function wpIsManagerRole(user){
+  return !!(user && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT'));
+}
 function renderWeeklyPlanPage(user){
   if(!user) return '';
-  if(user.role === 'STUDENT') return renderWeeklyPlanStudent();
-  if(user.role === 'TEACHER') return renderWeeklyPlanTeacher(user);
-  if(user.role === 'ADMIN') return renderWeeklyPlanAdmin();
+  if(user.role === 'STUDENT'){
+    if(!wpIsStudentElementary(user, loadDB())) return '<div class="ann-card" style="text-align:center;padding:28px;color:#b91c1c">⛔ خدمة الخطة الأسبوعية مخصصة للمرحلة الابتدائية فقط (من الأول الابتدائي إلى السادس الابتدائي).</div>';
+    return renderWeeklyPlanStudent();
+  }
+  if(user.role === 'TEACHER'){
+    if(wpTeacherAvailableClasses(user, loadDB()).length === 0) return '<div class="ann-card" style="text-align:center;padding:28px;color:#b91c1c">⛔ خدمة الخطة الأسبوعية مخصصة لمعلمي ومعلمات المرحلة الابتدائية فقط (من الأول الابتدائي إلى السادس الابتدائي).</div>';
+    return renderWeeklyPlanTeacher(user);
+  }
+  if(wpIsManagerRole(user)) return renderWeeklyPlanAdmin();
   return '';
 }
 
@@ -8056,8 +8154,8 @@ function renderDashboard(){
   const present = dayAttCounts.present;
   const rate = students.length ? (present + late) / students.length * 100 : null;
   const pendingTransfers = (isAdmin
-    ? ['GIRLS'].reduce((n,s) => n + loadSchoolDB(s).transfers.filter(t => t.status === 'PENDING' && transferForMe(t)).length, 0)
-    : d.transfers.filter(t => t.status === 'PENDING' && transferForMe(t)).length);
+    ? ['GIRLS'].reduce((n,s) => n + loadSchoolDB(s).transfers.filter(t => !t.deleted && (t.status === 'PENDING' || t.status === 'IN_PROGRESS') && transferForMe(t)).length, 0)
+    : d.transfers.filter(t => !t.deleted && (t.status === 'PENDING' || t.status === 'IN_PROGRESS') && transferForMe(t)).length);
 
   // إحصائية المعلم لكل فصل يدرسه (تُطبق على المعلمات أيضًا)
   const isTeacher = user?.role === 'TEACHER';
@@ -9184,7 +9282,7 @@ function openQuickSchedule(){
     return;
   }
   const campus = typeof getActiveSchool === 'function' ? getActiveSchool() : '';
-  const classes = (d.classes || []).filter(c => !campus || !c.campus || c.campus === campus);
+  const classes = getClassesSorted().filter(c => !campus || !c.campus || c.campus === campus);
   if(!classes.length){ alert('لا توجد فصول مضافة بعد'); return; }
   if(classes.length === 1){ viewClassSchedule(classes[0].id); return; }
   const btns = classes.map(c => {
@@ -9260,7 +9358,7 @@ function viewClassSchedule(classId){
     const cells = TIMETABLE_DAYS.map((day, di) => {
       const info = sched[day.key][p];
       const cellBg = info ? dayColors[di] : rowBg;
-      return `<td style="padding:6px;text-align:center;font-size:12px;border:1px solid #e2e8f0;background:${cellBg};">${info ? escapeHtml(info.subject) + '<br><span class="muted small">' + escapeHtml(String(info.teacher).trim().split(/\s+/).filter(Boolean).slice(0,2).join(' ')) + '</span>' : '<span class="muted">—</span>'}</td>`;
+      return `<td style="padding:6px;text-align:center;font-size:12px;border:1px solid #e2e8f0;background:${cellBg};">${info ? escapeHtml(info.subject) + '<br><span class="muted small">' + escapeHtml(twoPartNameOf(info.teacher)) + '</span>' : '<span class="muted">—</span>'}</td>`;
     }).join('');
     return `<tr style="background:${rowBg};"><td style="padding:6px;font-weight:700;font-size:12px;border:1px solid #e2e8f0;background:#e2e8f0;">${name}</td>${cells}</tr>`;
   }).join('');
@@ -10021,7 +10119,7 @@ function showPendingTransfers(){
   const isAdmin = user?.role === 'ADMIN';
   const active = getActiveSchool();
   const sources = isAdmin ? ['GIRLS'].map(s => ({ school: s, d: loadSchoolDB(s) })) : [{ school: active, d: loadDB() }];
-  const recs = sources.map(({ school, d }) => d.transfers.filter(t => t.status === 'PENDING' && transferForMe(t)).map(t => ({ t, school, d })))
+  const recs = sources.map(({ school, d }) => d.transfers.filter(t => !t.deleted && (t.status === 'PENDING' || t.status === 'IN_PROGRESS') && transferForMe(t)).map(t => ({ t, school, d })))
     .flat().sort((a,b) => (b.t.createdAt||'').localeCompare(a.t.createdAt||''));
   const priorityColor = { LOW:'#6b7280', MEDIUM:'#1d4ed8', HIGH:'#d97706', URGENT:'#dc2626' };
   const rows = recs.length === 0 ? `<tr><td colspan="5" style="text-align:center;padding:20px;color:#9ca3af">لا توجد تحويلات معلّقة اليوم</td></tr>` :
@@ -11091,6 +11189,160 @@ async function __eduCancelAdmin(){
   await openEduLinks();
 }
 
+/* ============ ترتيب الطالبات حسب الغياب (منذ بداية العام الدراسي) ============ */
+let __reportsAbsRankShowZero = false;
+function __academicYearStartKey(refDateStr){
+  const ref = String(refDateStr || (typeof todayStr === 'function' ? todayStr() : new Date().toISOString().slice(0,10))).slice(0, 10);
+  const p = ref.split('-');
+  const y = Number(p[0]) || new Date().getFullYear();
+  const m = Number(p[1]) || (new Date().getMonth() + 1);
+  return (m >= 9 ? y : y - 1) + '-09-01';
+}
+function computeStudentAbsenceRanking(db, opts){
+  const o = opts || {};
+  const refDate = String(o.refDate || (typeof todayStr === 'function' ? todayStr() : new Date().toISOString().slice(0,10))).slice(0, 10);
+  const startDate = __academicYearStartKey(refDate);
+  const includeZero = !!o.includeZero;
+  const visibleSet = o.visibleStudentIds ? new Set(o.visibleStudentIds) : null;
+
+  const grades = Array.isArray(db && db.grades) ? db.grades : [];
+  const classes = Array.isArray(db && db.classes) ? db.classes : [];
+  const students = Array.isArray(db && db.students) ? db.students : [];
+  const gradeMap = new Map(grades.map(g => [g.id, g]));
+  const classMap = new Map(classes.map(c => [c.id, c]));
+
+  const activeStudents = students.filter(s => {
+    if(!s || s.active === false) return false;
+    if(visibleSet && !visibleSet.has(s.id)) return false;
+    return true;
+  });
+  const studentMap = new Map(activeStudents.map(s => [s.id, s]));
+
+  const winFn = typeof __attWinner === 'function'
+    ? __attWinner
+    : ((a, b) => {
+        if(!a) return b;
+        if(!b) return a;
+        if(!!a.deleted !== !!b.deleted) return a.deleted ? a : b;
+        return (b._t || 0) > (a._t || 0) ? b : a;
+      });
+  const effFn = typeof __attEffStatus === 'function'
+    ? __attEffStatus
+    : (rec => (!rec ? 'PRESENT' : (rec.status === 'ABSENT' ? 'ABSENT' : (rec.status === 'LATE' ? 'LATE' : 'PRESENT'))));
+
+  // توحيد سجلات اليوم الواحد لكل طالبة (لا تتكرر الطالبة في اليوم نفسه، ولا يُحتسب التأخر)
+  const byStudentDay = new Map();
+  (Array.isArray(db && db.attendance) ? db.attendance : []).forEach(a => {
+    if(!a || !a.studentId || !a.date) return;
+    if(!studentMap.has(a.studentId)) return;
+    const ds = String(a.date).slice(0, 10);
+    if(ds < startDate || ds > refDate) return;
+    const k = a.studentId + '|' + ds;
+    byStudentDay.set(k, byStudentDay.has(k) ? winFn(byStudentDay.get(k), a) : a);
+  });
+
+  const absTypeLbl = t => t === 'EXCUSED' ? 'بعذر / مستأذنة' : (t === 'ESCAPE' ? 'هروب من الحصة' : 'غياب عادي');
+  const datesByStudent = new Map();
+  byStudentDay.forEach(rec => {
+    if(!rec || rec.deleted) return;
+    if(effFn(rec) !== 'ABSENT') return;
+    const ds = String(rec.date).slice(0, 10);
+    if(!datesByStudent.has(rec.studentId)) datesByStudent.set(rec.studentId, []);
+    datesByStudent.get(rec.studentId).push({ date: ds, absenceType: rec.absenceType || '', label: absTypeLbl(rec.absenceType) });
+  });
+
+  const allRows = activeStudents.map(s => {
+    const cls = s.classId ? classMap.get(s.classId) : null;
+    const grd = cls ? gradeMap.get(cls.gradeId) : null;
+    const dates = (datesByStudent.get(s.id) || []).slice().sort((a, b) => b.date.localeCompare(a.date));
+    return {
+      studentId: s.id,
+      name: s.fullName || s.name || '—',
+      gradeName: grd ? grd.name : '—',
+      className: cls ? cls.name : '—',
+      absenceDays: dates.length,
+      dates
+    };
+  });
+
+  const totalWithAbsence = allRows.filter(r => r.absenceDays > 0).length;
+  const filtered = (includeZero ? allRows : allRows.filter(r => r.absenceDays > 0))
+    .sort((a, b) => b.absenceDays - a.absenceDays || String(a.name).localeCompare(String(b.name), 'ar'))
+    .map((r, i) => ({ rank: i + 1, ...r }));
+
+  return { startDate, refDate, totalWithAbsence, totalStudents: activeStudents.length, rows: filtered };
+}
+function __toggleReportsAbsRankZero(checked){
+  __reportsAbsRankShowZero = !!checked;
+  const d = loadDB();
+  const user = currentUser();
+  const visibleIds = (user && seesAllClasses(user)) ? null : (user ? getVisibleStudents().map(s => s.id) : null);
+  const box2 = document.getElementById('reportsAbsenceRankingBox');
+  if(box2) box2.innerHTML = renderAbsenceRankingTable(d, { isReport: true, visibleStudentIds: visibleIds });
+}
+function __showStudentAbsenceDatesModal(studentId){
+  const d = loadDB();
+  const res = computeStudentAbsenceRanking(d, { includeZero: true });
+  const st = res.rows.find(r => r.studentId === studentId);
+  if(!st) return;
+  const rowsHtml = st.dates.length
+    ? st.dates.map((x, idx) => `<tr><td>${idx + 1}</td><td>${escapeHtml(x.date)}</td><td>${escapeHtml(x.label)}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="muted" style="text-align:center">لا توجد أيام غياب مسجلة منذ بداية العام الدراسي</td></tr>';
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-card" style="max-width:520px;width:95%">
+      <div class="modal-head">
+        <h3>📋 سجل غياب الطالبة — ${escapeHtml(st.name)}</h3>
+        <button class="modal-close" onclick="this.closest('.modal-overlay').remove()">✕</button>
+      </div>
+      <div class="modal-body" style="max-height:70vh;overflow-y:auto">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <span style="background:#eff6ff;color:#1e40af;padding:3px 10px;border-radius:8px;font-size:12px;font-weight:700">الصف: ${escapeHtml(st.gradeName)}${st.className && st.className !== '—' ? ' — ' + escapeHtml(st.className) : ''}</span>
+          <span style="background:#fef2f2;color:#b91c1c;padding:3px 10px;border-radius:8px;font-size:12px;font-weight:800">إجمالي أيام الغياب (من ${escapeHtml(res.startDate)} حتى ${escapeHtml(res.refDate)}): ${st.absenceDays}</span>
+        </div>
+        <table class="data-table">
+          <thead><tr><th>#</th><th>التاريخ</th><th>الحالة</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>`;
+  overlay.onclick = e => { if(e.target === overlay) overlay.remove(); };
+  document.body.appendChild(overlay);
+}
+function renderAbsenceRankingTable(db, opts){
+  const o = opts || {};
+  const showZero = !!__reportsAbsRankShowZero;
+  const toggleFn = '__toggleReportsAbsRankZero';
+  const res = computeStudentAbsenceRanking(db, {
+    includeZero: showZero,
+    visibleStudentIds: o.visibleStudentIds || null
+  });
+  const rowsHtml = res.rows.length
+    ? res.rows.map(r => `<tr>
+        <td style="font-weight:800;color:#475569;width:64px">${r.rank}</td>
+        <td><button type="button" onclick="__showStudentAbsenceDatesModal('${r.studentId}')" style="background:none;border:none;padding:0;color:#1d4ed8;font-weight:700;cursor:pointer;text-decoration:underline;font-family:inherit;font-size:inherit">${escapeHtml(r.name)}</button></td>
+        <td>${escapeHtml(r.gradeName)}</td>
+        <td style="font-weight:900;color:${r.absenceDays > 0 ? '#dc2626' : '#6b7280'}">${r.absenceDays}</td>
+      </tr>`).join('')
+    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:14px">لا توجد طالبات مسجّل لهن غياب منذ بداية العام الدراسي (${escapeHtml(res.startDate)})</td></tr>`;
+
+  return `
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+      <div style="font-size:13px;font-weight:800;color:#1e293b">📊 ترتيب الطالبات حسب الغياب <span class="small muted" style="font-weight:500">(منذ ${escapeHtml(res.startDate)} حتى ${escapeHtml(res.refDate)})</span></div>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569;cursor:pointer">
+        <input type="checkbox" ${showZero ? 'checked' : ''} onchange="${toggleFn}(this.checked)" />
+        إظهار الطالبات بدون غياب
+      </label>
+    </div>
+    <div class="table-card" style="max-height:360px;overflow-y:auto">
+      <table class="data-table">
+        <thead><tr><th>الترتيب</th><th>اسم الطالبة</th><th>الصف</th><th>عدد أيام الغياب</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>`;
+}
+
 /* ============ الرسوم البيانية ============ */
 // بناء عمود اليوم الواحد + الرسم الأسبوعي (الإثنين → الجمعة) من أي نسخة قاعدة بيانات
 function buildWeekChart(db, idsArr, offset){
@@ -11122,7 +11374,7 @@ function buildWeekChart(db, idsArr, offset){
       </div>
       <div style="font-size:10px;color:#6b7280">${w.label}</div>
       <div style="font-size:11px;color:#0f766e;font-weight:800" title="نسبة الحضور">${w.rate}%</div>
-      <div style="font-size:9px;color:#374151" title="حاضر/غائب/متأخر">${w.present}/${w.absent}/${w.late}</div>
+      <div style="font-size:9px;color:#374151" title="حاضر/غائب/متأخر"><span style="color:#16a34a;font-weight:700">${w.present}</span>/<span style="color:#dc2626;font-weight:700">${w.absent}</span>/<span style="color:#d97706;font-weight:700">${w.late}</span></div>
     </div>`;
   }).join('');
   const sig = days.join(',') + '|' + weekDays.map(w => w.label+':'+w.present+':'+w.absent+':'+w.late+':'+w.rate).join('|');
@@ -13281,13 +13533,101 @@ function NRC_mergeNotes(base, add){
   return Array.from(m.values()).map(o => o.n);
 }
 /* ============ التحويلات ============ */
+let __transferStatusFilter = 'ALL';
+function transferStatusInfo(t){
+  if(!t) return { key:'NEW', label:'جديد', color:'#d97706', bg:'#fffbeb' };
+  if(t.status === 'RESOLVED') return { key:'RESOLVED', label:'مكتمل', color:'#16a34a', bg:'#f0fdf4' };
+  if(t.status === 'IN_PROGRESS') return { key:'IN_PROGRESS', label:'قيد المعالجة', color:'#2563eb', bg:'#eff6ff' };
+  const hasViewed = !!(t.viewedAt || (t.viewedBy && Object.keys(t.viewedBy).length > 0));
+  if(hasViewed) return { key:'VIEWED', label:'تمت المشاهدة', color:'#7c3aed', bg:'#f5f3ff' };
+  return { key:'NEW', label:'جديد', color:'#d97706', bg:'#fffbeb' };
+}
+function openTransferDetails(id){
+  const d = loadDB();
+  const t = (d.transfers || []).find(x => x && !x.deleted && x.id === id);
+  if(!t) return;
+  const me = currentUser();
+  const isViewerTarget = me && (me.role === 'AGENT' || me.role === 'COUNSELOR' || me.role === 'ADMIN');
+  // تسجيل المشاهدة فقط دون حذف التحويل أو إخفائه من القائمة
+  if(me && isViewerTarget){
+    const nowIso = new Date().toISOString();
+    t.viewedBy = t.viewedBy || {};
+    if(!t.viewedBy[me.id]){
+      t.viewedBy[me.id] = { name: me.name || '', role: me.role || '', at: nowIso };
+    }
+    if(!t.viewedAt) t.viewedAt = nowIso;
+    t.lastViewedAt = nowIso;
+    saveDB(d);
+    try{ if(typeof __syncSchedule === 'function') __syncSchedule(getActiveSchool(), 0); }catch(e){}
+  }
+  const st = transferStatusInfo(t);
+  const ss = studentIdsOf(t).map(sid => d.students.find(s => s && s.id === sid)).filter(Boolean);
+  const sNames = ss.length ? ss.map(s => s.fullName || s.name || '—').join('، ') : '—';
+  const sender = t.createdBy ? (d.users || []).find(u => u && String(u.id) === String(t.createdBy)) : null;
+  const senderName = sender ? sender.name : (t.createdByName || 'الإدارة');
+  const canAct = me && (t.status !== 'RESOLVED') && (
+    (t.target === 'AGENT' && me.role === 'AGENT') ||
+    (t.target === 'COUNSELOR' && me.role === 'COUNSELOR') ||
+    (t.target === 'ADMIN' && me.role === 'ADMIN') ||
+    me.role === 'ADMIN'
+  );
+  const viewedList = Object.values(t.viewedBy || {}).map(v => `${escapeHtml(v.name || '—')} (${fmtTime(v.at)})`).join(' · ');
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-box" style="max-width:560px;width:95%">
+      <div class="modal-head">
+        <h3>📨 تفاصيل التحويل</h3>
+        <button class="modal-close" onclick="closeDetails();renderApp()">✕</button>
+      </div>
+      <div style="padding:6px 2px 12px">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">
+          <span style="background:${st.bg};color:${st.color};border:1px solid ${st.color}33;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:800">${st.label}</span>
+          <span class="small muted">📅 ${fmtTime(t.createdAt)}</span>
+          <span class="small muted">👤 المرسل: ${escapeHtml(senderName)}</span>
+        </div>
+        <p style="font-weight:800;font-size:15px;margin:6px 0">${escapeHtml(sNames)}</p>
+        <p class="small" style="margin:4px 0"><b>الجهة:</b> ${targetLabel(t.target)} &nbsp;|&nbsp; <b>الأولوية:</b> ${priorityLabels[t.priority] || t.priority}</p>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:10px 0;white-space:pre-wrap;line-height:1.6">
+          <div class="small muted" style="margin-bottom:4px">السبب:</div>
+          <div style="font-weight:600">${escapeHtml(t.reason || '—')}</div>
+        </div>
+        ${viewedList ? `<div class="small muted" style="margin-bottom:8px">👁 تمت المشاهدة بواسطة: ${viewedList}</div>` : ''}
+        ${t.solution ? `<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:10px 12px;margin:10px 0"><div style="font-weight:700;color:#16a34a;margin-bottom:4px">✔ الحل (${escapeHtml(t.resolvedByName || '—')}):</div><div style="white-space:pre-wrap">${escapeHtml(t.solution)}</div></div>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px">
+          ${canAct && t.status !== 'IN_PROGRESS' ? `<button class="btn-secondary" style="color:#2563eb;border-color:#93c5fd" onclick="setTransferInProgress('${t.id}')">⏳ وضع قيد المعالجة</button>` : ''}
+          ${canAct ? `<button class="btn-primary" onclick="closeDetails();openTransferSolve('${t.id}')">✔ حل المشكلة / إكمال</button>` : ''}
+          <button class="btn-secondary" onclick="closeDetails();renderApp()">إغلاق</button>
+        </div>
+      </div>
+    </div>`;
+  overlay.onclick = e => { if(e.target === overlay){ closeDetails(); renderApp(); } };
+  document.body.appendChild(overlay);
+}
+function setTransferInProgress(id){
+  const d = loadDB();
+  const t = (d.transfers || []).find(x => x && !x.deleted && x.id === id);
+  if(!t || t.status === 'RESOLVED') return;
+  const me = currentUser();
+  const nowIso = new Date().toISOString();
+  t.status = 'IN_PROGRESS';
+  t.viewedBy = t.viewedBy || {};
+  if(me && !t.viewedBy[me.id]) t.viewedBy[me.id] = { name: me.name || '', role: me.role || '', at: nowIso };
+  if(!t.viewedAt) t.viewedAt = nowIso;
+  t.lastViewedAt = nowIso;
+  saveDB(d);
+  try{ if(typeof __syncSchedule === 'function') __syncSchedule(getActiveSchool(), 0); }catch(e){}
+  closeDetails();
+  renderApp();
+}
 function renderTransfers(){
   const user = currentUser();
   const isAdmin = user?.role === 'ADMIN';
   const isStudent = user?.role === 'STUDENT';
   const active = getActiveSchool();
   const sources = [{ school: active, d: loadDB() }];
-  const canResolve = (t) => t.status === 'PENDING' && (
+  const canResolve = (t) => (t.status === 'PENDING' || t.status === 'IN_PROGRESS') && (
     (t.target === 'AGENT' && user?.role === 'AGENT') || (t.target === 'COUNSELOR' && user?.role === 'COUNSELOR')
   );
   const priorityColor = { LOW:'#6b7280', MEDIUM:'#1d4ed8', HIGH:'#d97706', URGENT:'#dc2626' };
@@ -13302,28 +13642,43 @@ function renderTransfers(){
         const ids = studentIdsOf(t);
         if(!ids.includes(user.id)) return;
       }
-      if(transferForMe(t)) all.push({ t, school, d, pts });
+      if(transferForMe(t)){
+        const stInfo = transferStatusInfo(t);
+        if(__transferStatusFilter !== 'ALL' && stInfo.key !== __transferStatusFilter) return;
+        all.push({ t, school, d, pts, stInfo });
+      }
     });
   });
   const schoolBadge = (school) => `<span class="badge badge-girls" style="margin-left:6px">${campusLabels[school] || school}</span>`;
 
-  const rows = all.length === 0 ? `<tr><td colspan="7" style="text-align:center;padding:24px;color:#9ca3af">لا توجد تحويلات بعد</td></tr>` :
-    all.map(({ t, school, d, pts }) => {
+  const rows = all.length === 0 ? `<tr><td colspan="7" style="text-align:center;padding:24px;color:#9ca3af">لا توجد تحويلات مطابقة</td></tr>` :
+    all.map(({ t, school, d, pts, stInfo }) => {
       const ss = studentIdsOf(t).map(id => d.students.find(st => st.id === id)).filter(Boolean);
       const nameCell = ss.length ? ss.map(s => studentNameLink(s, s ? (pts[s.id] || 0) : undefined)).join('<br>') : '<span class="muted">—</span>';
       return `<tr>
         <td style="font-weight:600">${isAdmin ? schoolBadge(school) : ''}${nameCell}</td>
         <td>${targetLabel(t.target)}</td>
         <td style="color:${priorityColor[t.priority]};font-weight:600">${priorityLabels[t.priority]}</td>
-        <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.reason)}</td>
+        <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><button type="button" onclick="openTransferDetails('${t.id}')" style="background:none;border:none;padding:0;color:#1e293b;cursor:pointer;text-align:right;font-family:inherit;font-size:inherit;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline dotted" title="اضغط لعرض تفاصيل التحويل">${escapeHtml(t.reason)}</button></td>
         <td style="text-align:center">${t.deductedPoints ? `<span style="color:#dc2626;font-weight:700">${t.deductedPoints} نقطة</span>` : '<span class="muted">—</span>'}</td>
-        <td>${t.status==='PENDING' ? '<span style="color:#d97706">قيد المتابعة</span>' : '<span style="color:#16a34a">تم الحل</span>'}</td>
-        <td>${t.status==='PENDING' ? (canResolve(t) ? `<button class="del-btn" style="color:#1d7fd6" onclick="openTransferSolve('${t.id}')">حل المشكلة</button>` : '<span class="muted" style="font-size:12px">بانتظار الجهة المعنية</span>') : (t.solution ? `<div style="max-width:280px;white-space:pre-wrap"><span style="font-weight:700;color:#16a34a">الحل:</span> ${escapeHtml(t.solution)}</div><div class="muted small">بواسطة ${escapeHtml(t.resolvedByName || '—')}</div>` : '<span style="color:#16a34a">تم الحل</span>')}${isAdmin ? ` <button class="del-btn" style="color:#dc2626" onclick="deleteTransfer('${t.id}')" title="حذف التحويل (للمدير فقط)">🗑</button>` : ''}</td>
+        <td><span style="background:${stInfo.bg};color:${stInfo.color};padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700">${stInfo.label}</span></td>
+        <td style="white-space:nowrap"><button type="button" class="del-btn" style="color:#475569" onclick="openTransferDetails('${t.id}')" title="عرض التفاصيل">👁 عرض</button> ${t.status!=='RESOLVED' ? (canResolve(t) ? `<button class="del-btn" style="color:#1d7fd6" onclick="openTransferSolve('${t.id}')">حل المشكلة</button>` : '<span class="muted" style="font-size:12px">بانتظار الجهة المعنية</span>') : (t.solution ? `<div style="max-width:280px;white-space:pre-wrap"><span style="font-weight:700;color:#16a34a">الحل:</span> ${escapeHtml(t.solution)}</div><div class="muted small">بواسطة ${escapeHtml(t.resolvedByName || '—')}</div>` : '<span style="color:#16a34a">تم الحل</span>')}${isAdmin ? ` <button class="del-btn" style="color:#dc2626" onclick="deleteTransfer('${t.id}')" title="حذف التحويل (للمدير فقط)">🗑</button>` : ''}</td>
       </tr>`;
     }).join('');
 
+  const filterBtns = [
+    { key:'ALL', label:'الكل' },
+    { key:'NEW', label:'جديد' },
+    { key:'VIEWED', label:'تمت المشاهدة' },
+    { key:'IN_PROGRESS', label:'قيد المعالجة' },
+    { key:'RESOLVED', label:'مكتمل' }
+  ];
+
   return `
   <div class="header-row"><h1 class="page-title">${isStudent ? 'تحويلاتي' : 'التحويلات'}</h1>${isStudent ? '' : '<button class="btn-primary" onclick="toggleEl(\'transferForm\')">+ تحويل طالب</button>'}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
+    ${filterBtns.map(f => `<button type="button" class="${__transferStatusFilter===f.key?'btn-primary':'btn-secondary'}" style="padding:5px 12px;font-size:12px" onclick="__transferStatusFilter='${f.key}';renderApp()">${f.label}</button>`).join('')}
+  </div>
   ${isStudent ? '' : `<div id="transferForm" class="card mb" style="display:none">
     <div class="form-grid-3">
       <select id="tClassId" class="input" onchange="fillStudentMulti('tClassId','tStudentList','t')" data-tip="اختر الفصل الذي يدرس فيه الطالبات المطلوب تحويلهم"><option value="">اختر الفصل</option>${getClassesSorted().map(c=>`<option value="${c.id}">${escapeHtml(classLabel(c))}</option>`).join('')}</select>
@@ -13682,7 +14037,13 @@ function deleteClass(id){
   const count = d.students.filter(s => s.active && s.classId === id).length;
   if(count > 0){ alert('لا يمكن حذف فصل يحتوي على طلاب — انقل الطالبات أولًا'); return; }
   if(!confirm('هل تريد حذف هذا الفصل؟')) return;
-  d.classes = d.classes.filter(c => c.id !== id);
+  const cls = d.classes.find(c => c.id === id);
+  if(cls){
+    cls.deleted = true;
+    cls._v = (typeof cls._v === 'number' ? cls._v : 0) + 1;
+  }
+  if(!Array.isArray(d._blockedClasses)) d._blockedClasses = [];
+  if(!d._blockedClasses.includes(id)) d._blockedClasses.push(id);
   saveDB(d);
   renderApp();
 }
@@ -14885,7 +15246,7 @@ function renderSupervisionAdmin(){
     if(serverItem && serverItem.name) return serverItem.name;
     return id;
   };
-  const shortName = n => escapeHtml(String(n || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join(' '));
+  const shortName = n => escapeHtml(twoPartNameOf(n || ''));
   const today = __supervisionToday;
   const todayDow = (today && typeof today.dayOfWeek === 'number') ? today.dayOfWeek : new Date().getDay();
   const todayLabel = (SUPERVISION_DAYS.find(x => x.dow === todayDow) || {}).label || 'لا يوجد إشراف';
@@ -16004,6 +16365,294 @@ function deleteTtCell(period){
 }
 /* نظام GIRLS فقط: أُزيل انعكاس الجدول على «المدرسة الأخرى». */
 
+/* ============ جداول المعلمات (لوحة المدير والإدارة) ============ */
+let __atsMode = 'all';
+let __atsTeacherId = null;
+let __atsDay = null;
+let __atsSearch = '';
+
+function canViewTeachersSchedule(user){
+  return !!(user && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT' || user.role === 'ADMINISTRATIVE'));
+}
+function setAtsMode(mode){
+  __atsMode = mode === 'single' ? 'single' : 'all';
+  renderApp();
+}
+function setAtsTeacher(id){
+  __atsTeacherId = id || null;
+  renderApp();
+}
+function setAtsDay(dayKey){
+  __atsDay = dayKey || null;
+  renderApp();
+}
+function openAtsTeacherWeek(tid){
+  __atsTeacherId = tid || null;
+  __atsMode = 'single';
+  renderApp();
+}
+function filterAtsRows(val){
+  __atsSearch = String(val || '');
+  const q = __atsSearch.trim().toLowerCase();
+  let visible = 0;
+  document.querySelectorAll('#atsMatrixBody tr[data-ats-row]').forEach(tr => {
+    const hay = (tr.getAttribute('data-search') || '').toLowerCase();
+    const show = !q || hay.includes(q);
+    tr.style.display = show ? '' : 'none';
+    if(show) visible++;
+  });
+  const emptyEl = document.getElementById('atsNoMatchRow');
+  if(emptyEl) emptyEl.style.display = visible === 0 ? '' : 'none';
+}
+function printAtsSchedule(){
+  const area = document.getElementById('atsPrintArea');
+  if(!area) return;
+  const headingEl = document.getElementById('atsPrintHeading');
+  const titleTxt = headingEl ? headingEl.textContent : '🗓 جداول المعلمات';
+  const w = window.open('', '_blank', 'width=1050,height=740');
+  if(!w){ alert('اسمح بالنوافذ المنبثقة لطباعة الجدول'); return; }
+  w.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + escapeHtml(titleTxt) + '</title>' +
+    '<style>body{font-family:Tahoma,Arial,sans-serif;padding:18px;color:#0f172a;direction:rtl}h2{margin:0 0 12px;color:#172554;font-size:18px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:7px 8px;text-align:center;vertical-align:middle}th{background:#172554;color:#fff;font-weight:700}.muted{color:#64748b;font-size:11px}@media print{body{padding:0}}</style></head><body>' +
+    '<h2>' + escapeHtml(titleTxt) + '</h2>' + area.innerHTML + '</body></html>');
+  w.document.close();
+  setTimeout(() => { try{ w.focus(); w.print(); }catch(e){} }, 250);
+}
+function renderAllTeachersSchedule(){
+  const user = currentUser();
+  if(!canViewTeachersSchedule(user)) return '<h1 class="page-title">غير متاح</h1>';
+  const d = loadDB();
+  const teachers = (d.users || [])
+    .filter(u => u && u.role === 'TEACHER' && u.active !== false)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+
+  const todayDow = new Date().getDay();
+  if(!__atsDay || !TIMETABLE_DAYS.some(x => x.key === __atsDay)){
+    __atsDay = (TIMETABLE_DAYS.find(x => x.dow === todayDow) || TIMETABLE_DAYS[0]).key;
+  }
+  if(!__atsTeacherId || !teachers.some(t => t.id === __atsTeacherId)){
+    __atsTeacherId = teachers.length ? teachers[0].id : null;
+  }
+
+  const times = (typeof lessonTimes === 'function' ? lessonTimes() : null);
+  const periodsCfg = (times && Array.isArray(times.periods)) ? times.periods : [];
+  const pNames = Array.isArray(TIMETABLE_PERIOD_NAMES) ? TIMETABLE_PERIOD_NAMES : ['الأولى','الثانية','الثالثة','الرابعة','الخامسة','السادسة','السابعة'];
+  const ttAll = d.timetable || {};
+
+  const cellClassLabel = cid => {
+    if(!cid) return '';
+    const clsObj = typeof classById === 'function' ? classById(cid) : (d.classes || []).find(c => c.id === cid);
+    return clsObj ? classLabel(clsObj) : '';
+  };
+  const validCell = c => !!(c && !c._del && (c.subject || c.classId));
+
+  let teachersWithSchedule = 0;
+  let totalWeeklyLessons = 0;
+  let totalDayLessons = 0;
+  const statsByTeacher = new Map();
+
+  teachers.forEach(t => {
+    const tTt = ttAll[t.id] || {};
+    let weekCnt = 0;
+    let dayCnt = 0;
+    TIMETABLE_DAYS.forEach(day => {
+      const cells = tTt[day.key] || {};
+      for(let p = 1; p <= pNames.length; p++){
+        if(validCell(cells[p])){
+          weekCnt++;
+          if(day.key === __atsDay) dayCnt++;
+        }
+      }
+    });
+    if(weekCnt > 0) teachersWithSchedule++;
+    totalWeeklyLessons += weekCnt;
+    totalDayLessons += dayCnt;
+    statsByTeacher.set(t.id, { weekCnt, dayCnt });
+  });
+
+  const selDayObj = TIMETABLE_DAYS.find(x => x.key === __atsDay) || TIMETABLE_DAYS[0];
+  const selTeacher = teachers.find(t => t.id === __atsTeacherId) || null;
+  const assignBtn = '';
+
+  const kpisHTML = `
+  <div class="grid grid-4" style="margin-bottom:10px">
+    <div class="card stat"><span class="stat-icon">👨‍🏫</span><div><p class="muted">إجمالي المعلمات</p><p class="stat-value" style="color:#172554">${teachers.length}</p></div></div>
+    <div class="card stat"><span class="stat-icon">📋</span><div><p class="muted">جداول مسجلة</p><p class="stat-value" style="color:#be185d">${teachersWithSchedule}</p></div></div>
+    <div class="card stat"><span class="stat-icon">📚</span><div><p class="muted">الحصص الأسبوعية</p><p class="stat-value" style="color:#0f766e">${totalWeeklyLessons}</p></div></div>
+    <div class="card stat"><span class="stat-icon">🗓</span><div><p class="muted">حصص ${escapeHtml(selDayObj.label)}</p><p class="stat-value" style="color:#b45309">${totalDayLessons}</p></div></div>
+  </div>`;
+
+  const modeBarHTML = `
+  <div class="card" style="padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <div class="dash-tabs" style="max-width:460px;flex:1 1 320px">
+      <button type="button" class="dash-tab ${__atsMode==='all'?'active':''}" onclick="setAtsMode('all')">📋 جدول جميع المعلمات (حسب اليوم)</button>
+      <button type="button" class="dash-tab ${__atsMode==='single'?'active':''}" onclick="setAtsMode('single')">👤 الجدول الأسبوعي لمعلمة</button>
+    </div>
+    ${__atsMode === 'all' ? `
+      <input id="atsSearchInp" type="search" class="input" style="min-width:220px;max-width:300px;flex:1 1 220px" value="${escapeHtml(__atsSearch)}" placeholder="🔎 ابحث باسم المعلمة أو المادة أو الفصل..." oninput="filterAtsRows(this.value)" />
+    ` : `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 280px;justify-content:flex-end">
+        <select class="input" style="min-width:220px;max-width:320px" onchange="setAtsTeacher(this.value)">
+          ${teachers.map(t => {
+            const st = statsByTeacher.get(t.id) || { weekCnt: 0 };
+            return `<option value="${escapeHtml(t.id)}" ${t.id === __atsTeacherId ? 'selected' : ''}>${escapeHtml(t.name || t.username || '')} (${st.weekCnt} حصة)</option>`;
+          }).join('') || '<option value="">لا يوجد المعلمات</option>'}
+        </select>
+        ${selTeacher ? `<a href="#/teacher/${escapeHtml(selTeacher.id)}" class="btn-secondary" style="text-decoration:none;white-space:nowrap">👁 ملف المعلمة</a>` : ''}
+      </div>
+    `}
+  </div>`;
+
+  let contentHTML = '';
+  let printHeading = '🗓 جداول المعلمات';
+
+  if(!teachers.length){
+    contentHTML = `<div class="card" style="text-align:center;padding:28px"><p class="muted" style="margin:0">لا يوجد المعلمات مفعّلون بعد.</p></div>`;
+  } else if(__atsMode === 'all'){
+    printHeading = '🗓 جداول المعلمات — ' + selDayObj.label;
+    const dayTabs = TIMETABLE_DAYS.map(day => {
+      const active = day.key === __atsDay;
+      const isToday = day.dow === todayDow;
+      return `<button type="button" class="tt-tab ${active ? 'active' : ''}" onclick="setAtsDay('${day.key}')">${day.label}${isToday ? ' (اليوم)' : ''}</button>`;
+    }).join('');
+
+    const thPeriods = pNames.map((nm, idx) => {
+      const pt = periodsCfg[idx];
+      const tm = (pt && typeof lessonMinToHm === 'function') ? `<div style="font-size:10px;font-weight:600;opacity:.85;margin-top:2px">${lessonMinToHm(pt.start)} – ${lessonMinToHm(pt.end)}</div>` : '';
+      return `<th style="text-align:center;min-width:105px">${escapeHtml(nm)}${tm}</th>`;
+    }).join('');
+
+    const qLower = __atsSearch.trim().toLowerCase();
+    let initialMatchCount = 0;
+
+    const matrixRows = teachers.map(t => {
+      const tTt = (ttAll[t.id] || {})[__atsDay] || {};
+      const st = statsByTeacher.get(t.id) || { weekCnt: 0, dayCnt: 0 };
+      const searchParts = [t.name || '', t.username || ''];
+      const periodTds = pNames.map((_, idx) => {
+        const p = idx + 1;
+        const cell = tTt[p];
+        if(validCell(cell)){
+          const clsTxt = cellClassLabel(cell.classId);
+          searchParts.push(cell.subject || '', clsTxt);
+          return `<td style="text-align:center;background:#fff7fb;border-inline-start:1px solid #e2e8f0">
+            <div style="font-weight:800;font-size:12px;color:#172554">${escapeHtml(cell.subject || '—')}</div>
+            ${clsTxt ? `<div style="font-size:10.5px;color:#475569;margin-top:2px">${escapeHtml(clsTxt)}</div>` : ''}
+          </td>`;
+        }
+        return `<td style="text-align:center;color:#94a3b8;font-size:11px;border-inline-start:1px solid #f1f5f9">فراغ</td>`;
+      }).join('');
+
+      const hay = searchParts.join(' ');
+      const shown = !qLower || hay.toLowerCase().includes(qLower);
+      if(shown) initialMatchCount++;
+
+      return `<tr data-ats-row="1" data-search="${escapeHtml(hay)}" style="${shown ? '' : 'display:none'}">
+        <td style="min-width:170px;font-weight:800">
+          <a href="javascript:void(0)" onclick="openAtsTeacherWeek('${escapeHtml(t.id)}')" style="color:#172554;text-decoration:none;display:inline-flex;align-items:center;gap:5px" title="عرض الجدول الأسبوعي الكامل">
+            <span>${escapeHtml(t.name || t.username || '')}</span>
+            <span style="font-size:11px;color:#be185d">🗓</span>
+          </a>
+        </td>
+        ${periodTds}
+        <td style="text-align:center;white-space:nowrap">
+          <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;background:#fdf2f8;color:#172554;border:1px solid #fbcfe8">${st.dayCnt} / ${st.weekCnt}</span>
+        </td>
+      </tr>`;
+    }).join('');
+
+    contentHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+      <div class="tt-tabs" style="margin:0">${dayTabs}</div>
+      <div class="muted small">اضغط على اسم المعلمة لعرض جدوله الأسبوعي الكامل</div>
+    </div>
+    <div id="atsPrintArea">
+      <div id="atsPrintHeading" style="display:none">${escapeHtml(printHeading)}</div>
+      <div class="card table-card" style="padding:0">
+        <div class="tbl-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="min-width:170px">المعلمة</th>
+                ${thPeriods}
+                <th style="text-align:center;white-space:nowrap">اليوم / الأسبوع</th>
+              </tr>
+            </thead>
+            <tbody id="atsMatrixBody">
+              ${matrixRows}
+              <tr id="atsNoMatchRow" style="${initialMatchCount === 0 ? '' : 'display:none'}"><td colspan="${pNames.length + 2}" style="text-align:center;padding:22px;color:#64748b">لا توجد نتائج مطابقة للبحث</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+  } else {
+    const t = selTeacher;
+    const tTt = t ? (ttAll[t.id] || {}) : {};
+    const st = t ? (statsByTeacher.get(t.id) || { weekCnt: 0, dayCnt: 0 }) : { weekCnt: 0, dayCnt: 0 };
+    printHeading = 'الجدول الأسبوعي — ' + (t ? (t.name || t.username || '') : '');
+
+    const dayHeaders = TIMETABLE_DAYS.map(day => {
+      const isToday = day.dow === todayDow;
+      return `<th style="text-align:center;min-width:135px;${isToday ? 'background:#be185d;color:#fff;' : ''}">${day.label}${isToday ? ' (اليوم)' : ''}</th>`;
+    }).join('');
+
+    const weekRows = pNames.map((nm, idx) => {
+      const p = idx + 1;
+      const pt = periodsCfg[idx];
+      const tm = (pt && typeof lessonMinToHm === 'function') ? `<div style="font-size:10.5px;color:#64748b;font-weight:600;margin-top:2px">${lessonMinToHm(pt.start)} – ${lessonMinToHm(pt.end)}</div>` : '';
+      const dayTds = TIMETABLE_DAYS.map(day => {
+        const isToday = day.dow === todayDow;
+        const cell = (tTt[day.key] || {})[p];
+        if(validCell(cell)){
+          const clsTxt = cellClassLabel(cell.classId);
+          return `<td style="text-align:center;background:${isToday ? '#fdf2f8' : '#fff7fb'};border-inline-start:1px solid #e2e8f0">
+            <div style="font-weight:800;font-size:12.5px;color:#172554">${escapeHtml(cell.subject || '—')}</div>
+            ${clsTxt ? `<div style="font-size:11px;color:#475569;margin-top:2px">${escapeHtml(clsTxt)}</div>` : ''}
+          </td>`;
+        }
+        return `<td style="text-align:center;color:#94a3b8;font-size:11.5px;${isToday ? 'background:#fafafa;' : ''}">—</td>`;
+      }).join('');
+      return `<tr>
+        <td style="font-weight:800;color:#172554;white-space:nowrap;background:#f8fafc">الحصة ${escapeHtml(nm)}${tm}</td>
+        ${dayTds}
+      </tr>`;
+    }).join('');
+
+    contentHTML = `
+    <div id="atsPrintArea">
+      <div id="atsPrintHeading" style="display:none">${escapeHtml(printHeading)}</div>
+      ${st.weekCnt === 0 ? `<div class="card" style="background:#fef3c7;border-color:#fde68a;margin-bottom:10px;padding:10px 14px"><p style="margin:0;color:#92400e;font-weight:700">⚠️ لا يوجد جدول حصص مسجّل لهذه المعلمة بعد.</p></div>` : ''}
+      <div class="card table-card" style="padding:0">
+        <div class="tbl-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:120px">الحصة</th>
+                ${dayHeaders}
+              </tr>
+            </thead>
+            <tbody>${weekRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="small muted" style="margin-top:8px">إجمالي الحصص الأسبوعية المسجلة: <b>${st.weekCnt}</b> حصة</div>
+    </div>`;
+  }
+
+  return `
+  <div class="header-row">
+    <h1 class="page-title">🗓 جداول المعلمات</h1>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="btn-secondary" onclick="printAtsSchedule()">🖨 طباعة الجدول</button>
+      ${assignBtn}
+      <a href="#/" class="btn-secondary" style="text-decoration:none">← الرئيسية</a>
+    </div>
+  </div>
+  ${kpisHTML}
+  ${modeBarHTML}
+  ${contentHTML}`;
+}
+
 /* ============ التكليفات ============ */
 function canManageAllAssignments(user){
   return !!(user && (user.role === 'ADMIN' || user.role === 'AGENT' || user.role === 'SCHOOL_AGENT' || user.role === 'ADMINISTRATIVE'));
@@ -16089,7 +16738,7 @@ function __renderAssignmentFormFields(d, user, classId, subject, assignmentType)
         ${teachers.map(t => {
           const checked = defaultTids.has(t.id) ? 'checked' : '';
           const inCls = clsTids.has(t.id);
-          const shortName = String(t.name || t.username || t.id).trim().split(/\s+/).filter(Boolean).slice(0,2).join(' ');
+          const shortName = twoPartNameOf(t.name || t.username || t.id);
           return `<label style="display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;cursor:pointer;font-size:12.5px;background:${inCls ? '#fdf2f8' : '#fff7fb'}">
             <input type="checkbox" class="ass-teacher-cb" value="${escapeHtml(t.id)}" ${checked && activeTeacherIds.has(String(t.id)) ? 'checked' : ''} />
             <span style="font-weight:${inCls ? '700' : '500'}">${escapeHtml(shortName)}</span>
@@ -17987,6 +18636,7 @@ function renderReports(){
     ${reportState.type === 'points_detail' ? `<button class="btn-secondary" style="color:#b91c1c" onclick="__cleanupOrphanPointRows()" title="مسح سجلات النقاط المعزولة: بلا طالبة أو بلا معلمة (بنين محذوفة/بيانات قديمة) — تبقى كل طالبة مسجلة كما هي">🧹 مسح المعزول</button>` : ''}
   </div>
   <div id="reportResults">${reportState.rows ? renderReportResult(reportState.rows) : ''}</div>
+  ${reportState.type === 'absence' && reportState.classId !== 'STAFF' ? `<div id="reportsAbsenceRankingBox" class="card" style="margin-top:12px;padding:14px">${renderAbsenceRankingTable(loadDB(), { isReport: true, visibleStudentIds: isAdmin ? null : getVisibleStudents().map(s => s.id) })}</div>` : ''}
   `;
 }
 // تسمية الكادر في تقريري الغياب والتأخر: المعلمات (TEACHER) عن بقية الأدوار الإدارية
@@ -19216,7 +19866,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=202', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=211', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة

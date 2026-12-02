@@ -562,6 +562,7 @@ app.post('/api/auth/login', (req, res) => {
     // الدخول يكون باسم المستخدم (username)، مع بقاء دعم البريد الإلكتروني كبديل (يحتوي @)
     let candidates;
     if (login.includes('@')) candidates = await db.usersByEmail(login);
+    else if (typeof db.usersByUsername === 'function') candidates = await db.usersByUsername(login);
     else { const single = await db.userByUsername(login); candidates = single ? [single] : []; }
     let u = null;
     for (const c of candidates) {
@@ -845,6 +846,7 @@ app.post('/api/auth/forgot-password', (req, res) => {
     // الدخول بالاسم أو البريد: الاسم فريد فلا لبس في تحديد الحساب المستهدف (البريد قد يتكرر)
     let candidates;
     if (login.includes('@')) candidates = await db.usersByEmail(login);
+    else if (typeof db.usersByUsername === 'function') candidates = await db.usersByUsername(login);
     else { const single = await db.userByUsername(login); candidates = single ? [single] : []; }
     if (!candidates.length) return res.status(404).json({ error: 'not_found' });
     const active = candidates.filter(c => c.active);
@@ -877,6 +879,7 @@ app.post('/api/auth/recover-password', (req, res) => {
     if (!login || !code || !pw) return res.status(400).json({ error: 'missing' });
     let candidates;
     if (login.includes('@')) candidates = await db.usersByEmail(login);
+    else if (typeof db.usersByUsername === 'function') candidates = await db.usersByUsername(login);
     else { const single = await db.userByUsername(login); candidates = single ? [single] : []; }
     let u = candidates.find(c => c.active && c.data && String(c.data.resetCode) === code);
     if (!u) return res.status(400).json({ error: 'bad_code' });
@@ -1537,24 +1540,33 @@ function mergeTransfers(prev, incoming) {
     if (!t || t.id == null || t.deleted === true) return t;
     const id = String(t.id);
     const p = prevById.get(id), inc = incById.get(id);
+    let out = t;
     // الحل في الخادم والوارد بلا حل ⇒ نحفظ الحل ولا ننتظر الدفعة التالية.
     if (p && p.solution && !(inc && inc.solution)) {
-      return Object.assign({}, t, {
+      out = Object.assign({}, t, {
         solution: p.solution, status: p.status || 'RESOLVED',
         resolvedBy: p.resolvedBy, resolvedByName: p.resolvedByName,
         resolvedAt: p.resolvedAt,
       });
-    }
-    // حلّان على جهازين: الأحدث (resolvedAt) يكسب أيّهما كان على الخادم.
-    if (p && p.solution && inc && inc.solution) {
+    } else if (p && p.solution && inc && inc.solution) {
+      // حلّان على جهازين: الأحدث (resolvedAt) يكسب أيّهما كان على الخادم.
       const newer = solveStamp(inc) > solveStamp(p) ? inc : p;
-      return Object.assign({}, t, {
+      out = Object.assign({}, t, {
         solution: newer.solution, status: newer.status || 'RESOLVED',
         resolvedBy: newer.resolvedBy, resolvedByName: newer.resolvedByName,
         resolvedAt: newer.resolvedAt,
       });
+    } else if (out.status !== 'RESOLVED' && ((p && p.status === 'IN_PROGRESS') || (inc && inc.status === 'IN_PROGRESS'))) {
+      out = Object.assign({}, out, { status: 'IN_PROGRESS' });
     }
-    return t;
+    // دمج سجل المشاهدة (اتحاد) حتى لا يضيع الاطلاع عند المزامنة
+    const mergedViewedBy = Object.assign({}, (p && p.viewedBy) || {}, (inc && inc.viewedBy) || {});
+    if (Object.keys(mergedViewedBy).length > 0) {
+      const viewedAt = [p && p.viewedAt, inc && inc.viewedAt].filter(Boolean).sort()[0] || out.viewedAt;
+      const lastViewedAt = [p && p.lastViewedAt, inc && inc.lastViewedAt].filter(Boolean).sort().pop() || out.lastViewedAt;
+      out = Object.assign({}, out, { viewedBy: mergedViewedBy, viewedAt, lastViewedAt });
+    }
+    return out;
   });
 }
 // ===== دمج رسائل المدير/الإشعارات (adminMsgs) =====
@@ -3751,14 +3763,20 @@ app.get('/api/announcements/:school/:id/views', requireAuth, (req, res) => {
 });
 
 /* ===== الخطة الأسبوعية — API موحد بصلاحيات صارمة ===== */
+function isWeeklyPlanManagerRole(role) {
+  return role === 'ADMIN' || role === 'AGENT' || role === 'SCHOOL_AGENT';
+}
 function canAccessWeeklyPlan(role, uid, studentCtx, plan) {
   if (!plan) return false;
-  if (role === 'ADMIN') return true;
+  if (isWeeklyPlanManagerRole(role)) return true;
   if (role === 'TEACHER') return String(plan.teacherId) === String(uid);
   if (role === 'STUDENT') {
     return plan.status === 'published' && studentCtx && studentCtx.student && String(studentCtx.student.classId || '') === String(plan.classId);
   }
   return false;
+}
+function teacherAssignedElementaryClassIds(schoolData, uid) {
+  return weeklyPlans.extractTeacherAssignments(schoolData || {}, uid, { elementaryOnly: true }).classIds;
 }
 
 app.get('/api/weekly-plans/:school', requireAuth, (req, res) => {
@@ -3767,7 +3785,7 @@ app.get('/api/weekly-plans/:school', requireAuth, (req, res) => {
     if (!school) return;
     const role = req.session.role;
     const uid = String(req.session.user_id || req.session.userId || '');
-    if (!['ADMIN', 'TEACHER', 'STUDENT'].includes(role)) return res.status(403).json({ error: 'forbidden' });
+    if (!isWeeklyPlanManagerRole(role) && role !== 'TEACHER' && role !== 'STUDENT') return res.status(403).json({ error: 'forbidden' });
 
     const weeks = await db.listWeeklyPlanWeeks(school);
     const reqWeek = weeklyPlans.normalizeDateStr(req.query && req.query.weekStart);
@@ -3776,8 +3794,8 @@ app.get('/api/weekly-plans/:school', requireAuth, (req, res) => {
     if (role === 'STUDENT') {
       const ctx = await resolveStudentAnnouncementContext(school, req.session);
       const classId = ctx.student && ctx.student.classId ? String(ctx.student.classId) : '';
-      if (!classId) {
-        return res.json({ ok: true, weekStart, weeks: [], plans: [], tasks: [], subjects: [], progress: {} });
+      if (!classId || !weeklyPlans.isElementaryClass(ctx.data || {}, classId)) {
+        return res.status(403).json({ error: 'elementary_only' });
       }
       const stuId = (ctx.student && ctx.student.id) || uid;
       const allClassPub = await db.listWeeklyPlans(school, { classId, status: 'published' });
@@ -3840,11 +3858,13 @@ app.get('/api/weekly-plans/:school', requireAuth, (req, res) => {
 
     if (role === 'TEACHER') {
       const rec = await db.getSchoolData(school);
-      const assigned = weeklyPlans.extractTeacherAssignments((rec && rec.data) || {}, uid);
+      const schoolData = (rec && rec.data) || {};
+      const elemClassIds = teacherAssignedElementaryClassIds(schoolData, uid);
+      if (elemClassIds.size === 0) return res.status(403).json({ error: 'elementary_teachers_only' });
       const targetSun = weeklyPlans.sundayOfDateStr(weekStart) || weekStart;
       const rawPlans = await db.listWeeklyPlans(school, { teacherId: uid });
       const filtered = rawPlans
-        .filter(p => assigned.classIds.has(String(p.classId)) && (weeklyPlans.sundayOfDateStr(p.weekStart) || p.weekStart) === targetSun)
+        .filter(p => elemClassIds.has(String(p.classId)) && (weeklyPlans.sundayOfDateStr(p.weekStart) || p.weekStart) === targetSun)
         .map(weeklyPlans.stripPlanAttachments);
       return res.json({ ok: true, weekStart: targetSun, weeks, plans: filtered });
     }
@@ -3870,6 +3890,14 @@ app.get('/api/weekly-plans/:school/:id', requireAuth, (req, res) => {
     if (!plan) return res.status(404).json({ error: 'not_found' });
     const ctx = role === 'STUDENT' ? await resolveStudentAnnouncementContext(school, req.session) : null;
     if (!canAccessWeeklyPlan(role, uid, ctx, plan)) return res.status(403).json({ error: 'forbidden' });
+    if (role === 'TEACHER') {
+      const rec = await db.getSchoolData(school);
+      if (!teacherAssignedElementaryClassIds(rec && rec.data, uid).has(String(plan.classId))) {
+        return res.status(403).json({ error: 'elementary_teachers_only' });
+      }
+    } else if (role === 'STUDENT' && !weeklyPlans.isElementaryClass(ctx && ctx.data, plan.classId)) {
+      return res.status(403).json({ error: 'elementary_only' });
+    }
     res.json({ ok: true, plan });
   })().catch(fail(res));
 });
@@ -3884,6 +3912,14 @@ app.get('/api/weekly-plans/:school/:id/attachment/:itemId', requireAuth, (req, r
     if (!plan) return res.status(404).json({ error: 'not_found' });
     const ctx = role === 'STUDENT' ? await resolveStudentAnnouncementContext(school, req.session) : null;
     if (!canAccessWeeklyPlan(role, uid, ctx, plan)) return res.status(403).json({ error: 'forbidden' });
+    if (role === 'TEACHER') {
+      const rec = await db.getSchoolData(school);
+      if (!teacherAssignedElementaryClassIds(rec && rec.data, uid).has(String(plan.classId))) {
+        return res.status(403).json({ error: 'elementary_teachers_only' });
+      }
+    } else if (role === 'STUDENT' && !weeklyPlans.isElementaryClass(ctx && ctx.data, plan.classId)) {
+      return res.status(403).json({ error: 'elementary_only' });
+    }
     const item = (plan.items || []).find(it => String(it.id) === String(req.params.itemId));
     if (!item || !item.attachmentData) return res.status(404).json({ error: 'not_found' });
     res.json({
@@ -3901,18 +3937,22 @@ app.post('/api/weekly-plans/:school', requireAuth, (req, res) => {
     if (!school) return;
     const role = req.session.role;
     const uid = String(req.session.user_id || req.session.userId || '');
-    if (role !== 'TEACHER' && role !== 'ADMIN') return res.status(403).json({ error: 'forbidden' });
+    if (role !== 'TEACHER' && !isWeeklyPlanManagerRole(role)) return res.status(403).json({ error: 'forbidden' });
     const v = weeklyPlans.validateWeeklyPlanPayload(req.body);
     if (!v.ok) return res.status(400).json({ error: v.error });
+    const rec = await db.getSchoolData(school);
+    const schoolData = (rec && rec.data) || {};
+    if (!weeklyPlans.isElementaryClass(schoolData, v.value.classId)) {
+      return res.status(403).json({ error: 'elementary_classes_only' });
+    }
     if (role === 'TEACHER') {
-      const rec = await db.getSchoolData(school);
-      const assigned = weeklyPlans.extractTeacherAssignments((rec && rec.data) || {}, uid);
+      const assigned = weeklyPlans.extractTeacherAssignments(schoolData, uid, { elementaryOnly: true });
       if (!assigned.classIds.has(String(v.value.classId))) {
         return res.status(403).json({ error: 'class_not_assigned' });
       }
     }
-    const teacherId = (role === 'ADMIN' && req.body && req.body.teacherId) ? String(req.body.teacherId) : uid;
-    const teacherName = (role === 'ADMIN' && req.body && req.body.teacherName) ? String(req.body.teacherName) : (req.session.name || '');
+    const teacherId = (isWeeklyPlanManagerRole(role) && req.body && req.body.teacherId) ? String(req.body.teacherId) : uid;
+    const teacherName = (isWeeklyPlanManagerRole(role) && req.body && req.body.teacherName) ? String(req.body.teacherName) : (req.session.name || '');
     const id = 'wp_' + crypto.randomBytes(8).toString('hex');
     const saved = await db.upsertWeeklyPlan(Object.assign({
       id, school, teacherId, teacherName,
@@ -3927,7 +3967,7 @@ app.put('/api/weekly-plans/:school/:id', requireAuth, (req, res) => {
     if (!school) return;
     const role = req.session.role;
     const uid = String(req.session.user_id || req.session.userId || '');
-    if (role !== 'TEACHER' && role !== 'ADMIN') return res.status(403).json({ error: 'forbidden' });
+    if (role !== 'TEACHER' && !isWeeklyPlanManagerRole(role)) return res.status(403).json({ error: 'forbidden' });
     const existing = await db.getWeeklyPlan(school, req.params.id);
     if (!existing) return res.status(404).json({ error: 'not_found' });
     if (role === 'TEACHER' && String(existing.teacherId) !== uid) {
@@ -3935,9 +3975,13 @@ app.put('/api/weekly-plans/:school/:id', requireAuth, (req, res) => {
     }
     const v = weeklyPlans.validateWeeklyPlanPayload(Object.assign({}, existing, req.body || {}));
     if (!v.ok) return res.status(400).json({ error: v.error });
+    const rec = await db.getSchoolData(school);
+    const schoolData = (rec && rec.data) || {};
+    if (!weeklyPlans.isElementaryClass(schoolData, v.value.classId)) {
+      return res.status(403).json({ error: 'elementary_classes_only' });
+    }
     if (role === 'TEACHER') {
-      const rec = await db.getSchoolData(school);
-      const assigned = weeklyPlans.extractTeacherAssignments((rec && rec.data) || {}, uid);
+      const assigned = weeklyPlans.extractTeacherAssignments(schoolData, uid, { elementaryOnly: true });
       if (!assigned.classIds.has(String(v.value.classId))) {
         return res.status(403).json({ error: 'class_not_assigned' });
       }
@@ -3953,11 +3997,15 @@ app.delete('/api/weekly-plans/:school/:id', requireAuth, (req, res) => {
     if (!school) return;
     const role = req.session.role;
     const uid = String(req.session.user_id || req.session.userId || '');
-    if (role !== 'TEACHER' && role !== 'ADMIN') return res.status(403).json({ error: 'forbidden' });
+    if (role !== 'TEACHER' && !isWeeklyPlanManagerRole(role)) return res.status(403).json({ error: 'forbidden' });
     const existing = await db.getWeeklyPlan(school, req.params.id);
     if (!existing) return res.status(404).json({ error: 'not_found' });
-    if (role === 'TEACHER' && String(existing.teacherId) !== uid) {
-      return res.status(403).json({ error: 'forbidden' });
+    if (role === 'TEACHER') {
+      if (String(existing.teacherId) !== uid) return res.status(403).json({ error: 'forbidden' });
+      const rec = await db.getSchoolData(school);
+      if (!teacherAssignedElementaryClassIds(rec && rec.data, uid).has(String(existing.classId))) {
+        return res.status(403).json({ error: 'elementary_teachers_only' });
+      }
     }
     await db.deleteWeeklyPlan(school, req.params.id);
     res.json({ ok: true, deleted: true });
@@ -3980,8 +4028,7 @@ app.post('/api/weekly-plans/:school/:id/items/:itemId/progress', requireAuth, (r
 
     const rec = await db.getSchoolData(school);
     const schoolData = (rec && rec.data) ? rec.data : {};
-    const assigned = weeklyPlans.extractTeacherAssignments(schoolData, uid);
-    if (!assigned.classIds.has(String(plan.classId))) return res.status(403).json({ error: 'class_not_assigned' });
+    if (!teacherAssignedElementaryClassIds(schoolData, uid).has(String(plan.classId))) return res.status(403).json({ error: 'class_not_assigned' });
 
     const stuName = (s) => String((s && (s.fullName || s.name || s.studentName)) || '').trim();
     const classStudents = (Array.isArray(schoolData.students) ? schoolData.students : [])
@@ -4027,13 +4074,16 @@ app.get('/api/weekly-plans/:school/:id/progress', requireAuth, (req, res) => {
     if (!school) return;
     const role = req.session.role;
     const uid = String(req.session.user_id || req.session.userId || '');
-    if (role !== 'TEACHER' && role !== 'ADMIN') return res.status(403).json({ error: 'forbidden' });
+    if (role !== 'TEACHER' && !isWeeklyPlanManagerRole(role)) return res.status(403).json({ error: 'forbidden' });
     const plan = await db.getWeeklyPlan(school, req.params.id);
     if (!plan) return res.status(404).json({ error: 'not_found' });
     if (role === 'TEACHER' && String(plan.teacherId) !== uid) return res.status(403).json({ error: 'forbidden' });
-    const progress = await db.listPlanWeeklyProgress(school, plan.id);
     const rec = await db.getSchoolData(school);
     const data = (rec && rec.data) ? rec.data : {};
+    if (role === 'TEACHER' && !teacherAssignedElementaryClassIds(data, uid).has(String(plan.classId))) {
+      return res.status(403).json({ error: 'elementary_teachers_only' });
+    }
+    const progress = await db.listPlanWeeklyProgress(school, plan.id);
     const stuName = (s) => String((s && (s.fullName || s.name || s.studentName)) || '').trim();
     const classStudents = (Array.isArray(data.students) ? data.students : [])
       .filter(s => s && !s.deleted && s.active !== false && String(s.classId || '') === String(plan.classId))
