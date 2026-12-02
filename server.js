@@ -1574,8 +1574,23 @@ function mergeAdminMsgs(prev, incoming) {
       : (r.senderRole === 'ACTIVITY' && r.partReqId) ? 'p:' + r.partReqId
       : 'm:' + (r.senderRole || '') + '|' + (r.teacherId || '') + '|' + normTxt(r.text))
     : 'm:' + keyOf(r);
-  // ندمج أولاً حسب id ثم نضغط إخوة كل مصدر في نسخة اتحادية واحدة.
-  const merged = mergeSection(prev, incoming);
+  // ندمج أولاً مع اتحاد معرفات الاطلاع/الإسقاط بين السابق والواصل، ثم نضغط إخوة كل مصدر
+  const byId = new Map();
+  for (const m of [...prev, ...incoming]) {
+    if (!m || typeof m !== 'object') continue;
+    const id = keyOf(m);
+    const cur = byId.get(id);
+    if (!cur) { byId.set(id, JSON.parse(JSON.stringify(m))); continue; }
+    const out = Object.assign({}, cur, m);
+    out.clearedBy = Object.assign({}, cur.clearedBy || {}, m.clearedBy || {});
+    out.seenBy = Object.assign({}, cur.seenBy || {}, m.seenBy || {});
+    for (const f of ['read','revealed','dismissed','deleted']) out[f] = !!(cur[f] || m[f]);
+    for (const f of ['updatedAt','editedAt','lastViewAt','dismissedAt','revealedAt','firstViewAt','createdAt','deletedAt']) {
+      if (cur[f] || m[f]) out[f] = String(m[f] || '') >= String(cur[f] || '') ? (m[f] || cur[f]) : (cur[f] || m[f]);
+    }
+    byId.set(id, out);
+  }
+  const merged = Array.from(byId.values());
   const bySrc = new Map();
   merged.forEach(m => {
     if (!m || typeof m !== 'object') return;
@@ -1595,6 +1610,27 @@ function mergeAdminMsgs(prev, incoming) {
     bySrc.set(k, out);
   });
   return Array.from(bySrc.values());
+}
+function mergeEscapeAlerts(prev, incoming) {
+  if (!Array.isArray(prev)) prev = [];
+  if (!Array.isArray(incoming)) incoming = [];
+  const byKey = new Map();
+  for (const a of [...prev, ...incoming]) {
+    if (!a || typeof a !== 'object') continue;
+    const k = (a.date && a.studentId && a.type) ? `${a.date}|${a.studentId}|${a.type}` : String(a.id || Math.random());
+    const cur = byKey.get(k);
+    if (!cur) { byKey.set(k, JSON.parse(JSON.stringify(a))); continue; }
+    const out = Object.assign({}, cur, a);
+    out.clearedBy = Object.assign({}, cur.clearedBy || {}, a.clearedBy || {});
+    out.seenBy = Object.assign({}, cur.seenBy || {}, a.seenBy || {});
+    out.dismissed = !!(cur.dismissed || a.dismissed);
+    out._v = Math.max(Number(cur._v || 0), Number(a._v || 0));
+    for (const f of ['updatedAt','dismissedAt','createdAt']) {
+      if (cur[f] || a[f]) out[f] = String(a[f] || '') >= String(cur[f] || '') ? (a[f] || cur[f]) : (cur[f] || a[f]);
+    }
+    byKey.set(k, out);
+  }
+  return Array.from(byKey.values());
 }
 // ===== دمج قسم الحضور: آخر-كتابة-يفوز حسب (studentId, date) على طابع _t =====
 // كان الدمج العام حسب id فقط، فإذا دفع معلم/جهاز آخر نسخة قديمة تظهر الطالبة (حاضر)
@@ -2358,6 +2394,7 @@ app.put('/api/db/:school', requireAuth, (req, res) => {
         if (key === 'attendance') { merged[key] = mergeAttendance(a, b, req.session); continue; }
         if (key === 'activities') { merged[key] = mergeActivities(a, b); continue; }
         if (key === 'adminMsgs') { merged[key] = mergeAdminMsgs(a, b); continue; }
+        if (key === 'escapeAlerts') { merged[key] = mergeEscapeAlerts(a, b); continue; }
         // نجمة الأسبوع: last-write-wins (النسخة الأحدث حسب setAt) — لا تُدمج كجدول
         if (key === 'starOfWeek') {
           const canManageStar = (role === 'ADMIN' || role === 'AGENT' || role === 'COUNSELOR');
@@ -3010,6 +3047,90 @@ app.post('/api/transfer/notify', requireAuth, async (req, res) => {
       '| رسائل جديدة:', info.added, r.written ? '(كُتبت)' : '(موجودة مسبقاً)');
     res.json({ ok: true, school, receivers: receivers.length, added: info.added });
   } catch (e) { fail(res)(e); }
+});
+
+app.post('/api/notifications/:school/ack', requireAuth, (req, res) => {
+  (async () => {
+    const school = String(req.params.school).toUpperCase();
+    if (!db.SCHOOLS.includes(school)) return res.status(400).json({ error: 'bad_school' });
+    if (!schoolAccess(req.session, school)) return res.status(403).json({ error: 'forbidden' });
+    const uid = String(req.session.user_id || req.session.userId || '');
+    const actorName = String(req.session.name || '').trim();
+    if (!uid) return res.status(401).json({ error: 'unauthorized' });
+
+    const kind = String((req.body && req.body.kind) || '').trim();
+    const id = String((req.body && req.body.id) || '').trim();
+    const srcKey = String((req.body && req.body.srcKey) || '').trim();
+    const now = new Date().toISOString();
+
+    const normTxt = (t) => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const msgSrcKey = (m) => (m && m.senderRole === 'TRANSFER' && m.transferId) ? 't:' + m.transferId
+      : (m && m.senderRole === 'ACTIVITY' && m.partReqId) ? 'p:' + m.partReqId
+      : 'm:' + (m.senderRole || '') + '|' + (m.teacherId || '') + '|' + normTxt(m.text);
+
+    let acked = 0;
+    const mutRes = await db.mutateSchoolData(school, (data) => {
+      if (kind === 'escapeAlert') {
+        const alerts = Array.isArray(data.escapeAlerts) ? data.escapeAlerts : [];
+        const target = alerts.find(a => a && String(a.id) === id);
+        if (target) {
+          alerts.forEach(a => {
+            if (!a) return;
+            const same = String(a.id) === id || (a.date === target.date && a.studentId === target.studentId && a.type === target.type);
+            if (!same) return;
+            a.clearedBy = Object.assign({}, a.clearedBy || {}, { [uid]: now });
+            a.seenBy = Object.assign({}, a.seenBy || {}, { [uid]: (a.seenBy && a.seenBy[uid]) || now });
+            a.dismissedAt = now;
+            a.updatedAt = now;
+            a._v = (typeof a._v === 'number' ? a._v : 0) + 1;
+            acked++;
+          });
+          // إسقاط أي رسالة adminMsgs مرافقة لنفس تنبيه الهروب لهذا المستخدم فقط
+          const msgs = Array.isArray(data.adminMsgs) ? data.adminMsgs : [];
+          const sName = String(target.studentName || '').trim();
+          msgs.forEach(m => {
+            if (!m || m.senderRole !== 'ESCAPE') return;
+            if (sName && !String(m.text || '').includes(sName)) return;
+            m.clearedBy = Object.assign({}, m.clearedBy || {}, { [uid]: now });
+            m.seenBy = Object.assign({}, m.seenBy || {}, { [uid]: (m.seenBy && m.seenBy[uid]) || now });
+            m.read = true;
+            m.updatedAt = now;
+          });
+          data.escapeAlerts = alerts;
+          data.adminMsgs = msgs;
+        }
+        return { changed: acked > 0, value: acked };
+      }
+
+      if (kind === 'adminMsg') {
+        const msgs = Array.isArray(data.adminMsgs) ? data.adminMsgs : [];
+        const target = msgs.find(m => m && String(m.id) === id);
+        const targetKey = srcKey || (target ? msgSrcKey(target) : '');
+        msgs.forEach(m => {
+          if (!m) return;
+          if (String(m.id) !== id && (!targetKey || msgSrcKey(m) !== targetKey)) return;
+          m.clearedBy = Object.assign({}, m.clearedBy || {}, { [uid]: now });
+          m.seenBy = Object.assign({}, m.seenBy || {}, { [uid]: (m.seenBy && m.seenBy[uid]) || now });
+          m.lastViewAt = now;
+          m.lastViewBy = uid;
+          m.lastViewByName = actorName;
+          m.read = true;
+          m.updatedAt = now;
+          if (m.teacherId === uid && m.teacherId !== 'ALL') {
+            m.dismissed = true;
+            m.dismissedAt = now;
+          }
+          acked++;
+        });
+        data.adminMsgs = msgs;
+        return { changed: acked > 0, value: acked };
+      }
+
+      return { changed: false, value: 0 };
+    });
+
+    res.json({ ok: true, acked, ts: mutRes.ts });
+  })().catch(fail(res));
 });
 
 /* ================= النسخ الاحتياطي والاسترجاع ================= */
