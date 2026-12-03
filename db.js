@@ -1442,6 +1442,10 @@ async function createPasswordResetToken({ id, userId, tokenHash, ttlMs, ip }) {
     client.release();
   }
 }
+async function deletePasswordResetToken(id) {
+  await pool.query('DELETE FROM password_reset_tokens WHERE id = $1', [id]);
+}
+
 async function findValidPasswordResetToken(tokenHash) {
   const r = await pool.query(
     `SELECT t.id, t.user_id, t.expires_at, t.used_at, u.username, u.name, u.school, u.role, u.active, u.email, u.email_verified
@@ -1542,6 +1546,23 @@ async function createEmailVerificationToken({ id, userId, pendingEmail, tokenHas
     client.release();
   }
 }
+async function deleteEmailVerificationToken(id, userId, previousPendingEmail = null) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM email_verification_tokens WHERE id = $1', [id]);
+    if (userId) {
+      await client.query('UPDATE users SET pending_email = $2 WHERE id = $1', [userId, previousPendingEmail]);
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 async function consumeEmailVerificationToken(tokenHash) {
   const client = await pool.connect();
   try {
@@ -1622,8 +1643,8 @@ module.exports = {
   updateUserPasswordHash, updateUserPlainPassword, updateUserProfile, grantUserAccess, clearFirstLogin,
   setUserActive, deactivateUser, setUserSchool, updateUserIdentity, setUserUsername,
   createSession, sessionByTokenHash, touchSession, deleteSession, deleteUserSessions, sweepSessions, finalizeLogin,
-  countRecentPasswordResetRequests, createPasswordResetToken, findValidPasswordResetToken, consumePasswordResetTokenAndUpdatePassword,
-  countRecentEmailVerificationRequests, createEmailVerificationToken, consumeEmailVerificationToken, setUserEmailByAdmin, emailExistsForOtherUser,
+  countRecentPasswordResetRequests, createPasswordResetToken, deletePasswordResetToken, findValidPasswordResetToken, consumePasswordResetTokenAndUpdatePassword,
+  countRecentEmailVerificationRequests, createEmailVerificationToken, deleteEmailVerificationToken, consumeEmailVerificationToken, setUserEmailByAdmin, emailExistsForOtherUser,
   repairTeacherFirstLoginFromEvidence,
   activateTeachersSafely,
   getSupervisionSchedule, replaceSupervisionSchedule, getSupervisionForDate,

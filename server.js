@@ -114,14 +114,27 @@ function hasMailConfigured() {
   return !!(apiKey || getMailer());
 }
 // إرسال بريد إلكتروني عبر Brevo REST API أو خادم SMTP الموثوق (Nodemailer)
-async function sendTransactionalEmail({ to, subject, text, html }) {
+async function sendTransactionalEmailDetailed({ to, subject, text, html }) {
   const toEmail = String(to || '').trim().toLowerCase();
-  if (!isRealEmail(toEmail)) return false;
+  if (!isRealEmail(toEmail)) {
+    console.warn('[mail] رفض الإرسال — بريد المستلم غير صالح أو وهمي:', toEmail || '(فارغ)');
+    return { ok: false, errorCode: 'invalid_recipient' };
+  }
+  const fromEmail = String(MAIL_FROM || MAIL_USER || '').trim();
   const apiKey = envOrSecret('MAIL_API_KEY', '') || (MAIL_PASS && String(MAIL_PASS).indexOf('xkeysib-') === 0 ? MAIL_PASS : '');
+  const transporter = getMailer();
+  if (!apiKey && !transporter) {
+    console.error('[mail] لا يوجد مزود بريد مهيأ (اضبط MAIL_API_KEY أو MAIL_HOST + MAIL_USER + MAIL_PASS)');
+    return { ok: false, errorCode: 'not_configured' };
+  }
+  if (!fromEmail || !isRealEmail(fromEmail)) {
+    console.error('[mail] عنوان المرسل غير صالح أو غير معتمد:', fromEmail || '(فارغ)', '| يجب ضبط MAIL_FROM ببريد حقيقي وموثّق لدى مزود البريد');
+    return { ok: false, errorCode: 'invalid_sender' };
+  }
   if (apiKey) {
     try {
       const payload = {
-        sender: { email: MAIL_FROM || MAIL_USER, name: 'نظام نبراس' },
+        sender: { email: fromEmail, name: 'نظام نبراس' },
         to: [{ email: toEmail }],
         subject,
         textContent: text,
@@ -133,29 +146,35 @@ async function sendTransactionalEmail({ to, subject, text, html }) {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(15000),
       });
-      if (resp.status === 201 || resp.status === 200) return true;
+      if (resp.status === 201 || resp.status === 200) return { ok: true, provider: 'brevo' };
       const detail = await resp.text().catch(() => '');
-      console.error('[mail] فشل إرسال البريد عبر API:', resp.status, detail, '| to=', toEmail);
+      console.error('[mail] فشل الإرسال عبر Brevo API:', resp.status, detail.slice(0, 400), '| from=', fromEmail, '| to=', toEmail);
+      if (!transporter) return { ok: false, errorCode: 'brevo_rejected' };
     } catch (e) {
-      console.error('[mail] فشل إرسال البريد عبر API:', e.message, '| to=', toEmail);
+      console.error('[mail] خطأ شبكة في Brevo API:', e.message, '| from=', fromEmail, '| to=', toEmail);
+      if (!transporter) return { ok: false, errorCode: 'brevo_error' };
     }
   }
-  const transporter = getMailer();
   if (transporter) {
     try {
       await transporter.sendMail({
-        from: MAIL_FROM ? `"نظام نبراس" <${MAIL_FROM}>` : MAIL_USER,
+        from: `"نظام نبراس" <${fromEmail}>`,
         to: toEmail,
         subject,
         text,
         html,
       });
-      return true;
+      return { ok: true, provider: 'smtp' };
     } catch (e) {
-      console.error('[mail] فشل إرسال البريد عبر SMTP:', e.message, '| to=', toEmail);
+      console.error('[mail] فشل الإرسال عبر SMTP:', e.code || '', e.responseCode || '', e.message, '| host=', MAIL_HOST, '| port=', MAIL_PORT, '| from=', fromEmail, '| to=', toEmail);
+      return { ok: false, errorCode: 'smtp_error' };
     }
   }
-  return false;
+  return { ok: false, errorCode: 'mail_unavailable' };
+}
+async function sendTransactionalEmail(opts) {
+  const r = await sendTransactionalEmailDetailed(opts);
+  return !!r.ok;
 }
 async function sendResetLinkEmail(toEmail, resetUrl, userName, expiresInMin) {
   const safeName = escapeMailHtml(userName || 'المستخدم');
@@ -380,9 +399,23 @@ app.use((req, res, next) => {
 
 /* ================= الحد من المعدل ================= */
 const rateBuckets = new Map();
+function clientIpOf(req) {
+  const fwd = String((req && req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim();
+  return fwd || (req && req.ip) || 'unknown';
+}
 function rateLimit(routeKey, limit, windowMs, req) {
-  const ip = req.ip || 'unknown';
-  const k = routeKey + '|' + ip;
+  const k = routeKey + '|' + clientIpOf(req);
+  const now = Date.now();
+  let b = rateBuckets.get(k);
+  if (!b || b.start + windowMs < now) { b = { start: now, count: 0 }; rateBuckets.set(k, b); }
+  b.count++;
+  return b.count > limit;
+}
+function rateLimitUser(routeKey, limit, windowMs, req) {
+  const actor = (req && req.session && req.session.user_id)
+    ? ('u:' + req.session.user_id)
+    : clientIpOf(req);
+  const k = routeKey + '|' + actor;
   const now = Date.now();
   let b = rateBuckets.get(k);
   if (!b || b.start + windowMs < now) { b = { start: now, count: 0 }; rateBuckets.set(k, b); }
@@ -837,31 +870,37 @@ async function initiateEmailVerification(user, rawEmail, req) {
   if (!isRealEmail(email)) return { ok: false, status: 400, error: 'bad_email' };
   if (await db.emailExistsForOtherUser(email, user.id)) return { ok: false, status: 409, error: 'email_in_use' };
   const recent = await db.countRecentEmailVerificationRequests(user.id, 15 * 60 * 1000);
-  if (recent.n >= 3) return { ok: false, status: 429, error: 'rate_limited' };
-  if (recent.last_at && (Date.now() - new Date(recent.last_at).getTime()) < 60 * 1000) {
+  if (recent.n >= 5) return { ok: false, status: 429, error: 'rate_limited' };
+  if (recent.last_at && (Date.now() - new Date(recent.last_at).getTime()) < 30 * 1000) {
     return { ok: false, status: 429, error: 'rate_limited' };
   }
+  const prevPending = user.pending_email || null;
+  const tokenId = 'evt_' + crypto.randomBytes(8).toString('hex');
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   await db.createEmailVerificationToken({
-    id: 'evt_' + crypto.randomBytes(8).toString('hex'),
+    id: tokenId,
     userId: user.id,
     pendingEmail: email,
     tokenHash,
     ttlMs: EMAIL_VERIFY_TTL_MS,
-    ip: req.ip,
+    ip: clientIpOf(req),
   });
   await updateSchoolUser(user.school, user.id, { pendingEmail: email });
   const baseUrl = buildPublicBaseUrl(req);
   const verifyUrl = baseUrl + '/verify-email?token=' + encodeURIComponent(rawToken);
   const sent = await sendVerificationLinkEmail(email, verifyUrl, user.name, Math.round(EMAIL_VERIFY_TTL_MS / 60000));
-  if (!sent) return { ok: false, status: 503, error: 'mail_unavailable', pendingEmail: email };
+  if (!sent) {
+    await db.deleteEmailVerificationToken(tokenId, user.id, prevPending).catch(() => {});
+    await updateSchoolUser(user.school, user.id, { pendingEmail: prevPending }).catch(() => {});
+    return { ok: false, status: 503, error: 'mail_unavailable', pendingEmail: prevPending };
+  }
   return { ok: true, pendingEmail: email, expiresInMin: Math.round(EMAIL_VERIFY_TTL_MS / 60000) };
 }
 
 app.post('/api/auth/change-password', requireAuth, (req, res) => {
   (async () => {
-    if (rateLimit('chpwd', 6, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    if (rateLimitUser('chpwd', 10, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
     const targetId = req.body && (req.body.userId || req.body.id);
     if (targetId && String(targetId) !== String(req.session.user_id)) return res.status(403).json({ error: 'forbidden' });
     const pw = String(req.body && req.body.newPassword || '');
@@ -894,7 +933,7 @@ app.post('/api/auth/change-password', requireAuth, (req, res) => {
 
 app.post('/api/auth/update-profile', requireAuth, (req, res) => {
   (async () => {
-    if (rateLimit('profile', 12, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    if (rateLimitUser('profile', 15, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
     const targetId = req.body && (req.body.userId || req.body.id);
     if (targetId && String(targetId) !== String(req.session.user_id)) return res.status(403).json({ error: 'forbidden' });
     let u = await db.userById(req.session.user_id);
@@ -922,13 +961,16 @@ app.post('/api/auth/update-profile', requireAuth, (req, res) => {
       else { mailError = vRes.error; pendingEmail = email; }
     }
     const updated = await db.userById(u.id);
+    if (!pw && mailError) {
+      return res.status(503).json({ error: mailError, passwordSaved: false, user: sendUser(updated, req.session, req.session.role) });
+    }
     res.json({ ok: true, verificationSent, pendingEmail, mailError, user: sendUser(updated, req.session, req.session.role) });
   })().catch(fail(res));
 });
 
 app.post('/api/auth/request-email-verification', requireAuth, (req, res) => {
   (async () => {
-    if (rateLimit('email_verify_req', 5, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    if (rateLimitUser('email_verify_req', 10, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
     const targetId = req.body && (req.body.userId || req.body.id);
     if (targetId && String(targetId) !== String(req.session.user_id)) return res.status(403).json({ error: 'forbidden' });
     const me = await db.userById(req.session.user_id);
@@ -992,7 +1034,7 @@ app.post('/api/auth/update-phone', requireAuth, (req, res) => {
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 app.post('/api/auth/forgot-password', (req, res) => {
   (async () => {
-    if (rateLimit('forgot', 5, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    if (rateLimit('forgot', 20, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
     const login = String(req.body && (req.body.login || req.body.email) || '').trim().toLowerCase();
     if (!login) return res.status(400).json({ error: 'missing' });
 
@@ -1023,20 +1065,22 @@ app.post('/api/auth/forgot-password', (req, res) => {
       return res.status(429).json({ error: 'rate_limited' });
     }
 
+    const tokenId = 'prt_' + crypto.randomBytes(8).toString('hex');
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     await db.createPasswordResetToken({
-      id: 'prt_' + crypto.randomBytes(8).toString('hex'),
+      id: tokenId,
       userId: u.id,
       tokenHash,
       ttlMs: RESET_CODE_TTL_MS,
-      ip: req.ip,
+      ip: clientIpOf(req),
     });
 
     const baseUrl = buildPublicBaseUrl(req);
     const resetUrl = baseUrl + '/reset-password?token=' + encodeURIComponent(rawToken);
     const sent = await sendResetLinkEmail(u.email, resetUrl, u.name, Math.round(RESET_CODE_TTL_MS / 60000));
     if (!sent) {
+      await db.deletePasswordResetToken(tokenId).catch(() => {});
       return res.status(503).json({ error: 'mail_unavailable' });
     }
     return res.json({ ok: true, expiresInMin: Math.round(RESET_CODE_TTL_MS / 60000) });

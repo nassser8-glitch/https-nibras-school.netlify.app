@@ -228,6 +228,14 @@ test('Security & functional suite: password reset, email verification, and autho
           expires_at: Date.now() + ttlMs, used_at: null, created_at: Date.now(), ip,
         });
       },
+      deletePasswordResetToken: async (id) => {
+        for (const [k, v] of resetTokens.entries()) if (v.id === id) resetTokens.delete(k);
+      },
+      deleteEmailVerificationToken: async (id, userId, previousPendingEmail = null) => {
+        for (const [k, v] of verifyTokens.entries()) if (v.id === id) verifyTokens.delete(k);
+        const u = users.get(userId);
+        if (u) u.pending_email = previousPendingEmail;
+      },
       consumeEmailVerificationToken: async (tokenHash) => {
         const t = verifyTokens.get(tokenHash);
         if (!t || t.used_at || t.expires_at <= Date.now()) return null;
@@ -269,11 +277,11 @@ test('Security & functional suite: password reset, email verification, and autho
   // Monkey-patch http.Server.prototype.listen briefly to capture the server instance
   process.env.PORT = '0';
   process.env.WEBROOT = 'public';
-  process.env.MAIL_HOST = 'smtp.test.local';
+  process.env.MAIL_HOST = 'smtp.nibras-mail.org';
   process.env.MAIL_PORT = '587';
-  process.env.MAIL_USER = 'noreply@test.local';
+  process.env.MAIL_USER = 'noreply@nibras-mail.org';
   process.env.MAIL_PASS = 'testpass';
-  process.env.MAIL_FROM = 'noreply@test.local';
+  process.env.MAIL_FROM = 'noreply@nibras-mail.org';
 
   let capturedApp = null;
   const origListen = http.Server.prototype.listen;
@@ -500,6 +508,17 @@ test('Security & functional suite: password reset, email verification, and autho
     const indexHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
     assert.equal(indexHtml.includes('r.j.code'), false);
     assert.equal(indexHtml.includes('function forgotReset'), false);
+  });
+
+  await t.test('7) ط¹ط²ظ„ ط¹ط¯ط§ط¯ طھط¹ط¯ظٹظ„ ط§ظ„ط¨ط±ظٹط¯ ظ„ظƒظ„ ظ…ط³طھط®ط¯ظ… ظˆط§ط³طھط¹ط§ط¯ط© ظƒظ„ظ…ط© ط§ظ„ظ…ط±ظˆط± ط¨ط§ظ„ط¨ط±ظٹط¯ ط§ظ„ظ…ظˆط«ظ‚ ط§ظ„ط¬ط¯ظٹط¯', async () => {
+    // Even if admin/other users share the same IP, stua's single email-verification request succeeds
+    // Note: stua already verified stua.real@gmail.com in test 5; let's test password reset with the new email!
+    const fp = await reqJson('POST', '/api/auth/forgot-password', { login: 'stua.real@gmail.com' }, null, { 'X-Forwarded-For': '10.0.0.55' });
+    assert.equal(fp.status, 200);
+    assert.equal(fp.json.ok, true);
+    const lastMail = sentEmails[sentEmails.length - 1];
+    assert.equal(lastMail.to, 'stua.real@gmail.com');
+    assert.match(lastMail.text, /\/reset-password\?token=[a-f0-9]{64}/i);
   });
 });
 

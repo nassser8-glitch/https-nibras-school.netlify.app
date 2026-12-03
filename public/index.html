@@ -5012,12 +5012,15 @@ async function saveAccountEmail(){
   const waEl = document.getElementById('accWa');
   const wa = waEl ? waEl.value.trim().toLowerCase() : '';
   const el = document.getElementById('accMsg');
+  if(el){ el.style.display='none'; }
   if(!wa || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(wa) || /@(nibras|school|local|example|test)(\.|$)/i.test(wa)){
-    el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
-    el.textContent='أدخل بريداً إلكترونياً حقيقياً وصحيحاً (مثال: name@gmail.com)';
+    if(el){ el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626'; el.textContent='أدخل بريداً إلكترونياً حقيقياً وصحيحاً (مثال: name@gmail.com)'; }
     return;
   }
   __accBusy = true;
+  const btn = event && event.target && event.target.tagName === 'BUTTON' ? event.target : null;
+  const oldTxt = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = '⏳ جارٍ الإرسال…'; }
   try{
     if(__serverEnabled()){
       const r = await __api('POST', 'request-email-verification', { email: wa });
@@ -5026,15 +5029,18 @@ async function saveAccountEmail(){
         renderApp();
         alert('تم إرسال رابط التحقق إلى ' + r.j.pendingEmail + ' — لن يُعتمد البريد الجديد إلا بعد الضغط على رابط التحقق.');
       } else {
-        el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
-        el.textContent = (r.j && r.j.error === 'email_in_use') ? 'هذا البريد الإلكتروني مستخدم لحساب آخر — استخدم بريداً خاصاً بك'
-          : (r.j && r.j.error === 'rate_limited') ? 'طلبات كثيرة — أعد المحاولة بعد قليل'
-          : (r.j && r.j.error === 'mail_unavailable') ? 'تعذر إرسال رسالة التحقق حالياً — راجع إدارة المدرسة'
-          : 'تعذر إرسال رابط التحقق — تأكد من صحة البريد وأعد المحاولة';
+        if(el){
+          el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
+          el.textContent = (r.j && r.j.error === 'email_in_use') ? 'هذا البريد الإلكتروني مستخدم لحساب آخر — استخدم بريداً خاصاً بك'
+            : (r.j && r.j.error === 'rate_limited') ? 'طلبات كثيرة — انتظر 30 ثانية ثم أعد المحاولة'
+            : (r.j && r.j.error === 'mail_unavailable') ? 'فشل إرسال رسالة التحقق عبر البريد الإلكتروني — تأكد من صحة البريد أو إعدادات مزود البريد ثم أعد المحاولة'
+            : 'تعذر إرسال رابط التحقق — تأكد من صحة البريد وأعد المحاولة';
+        }
       }
     }
   }finally{
     __accBusy = false;
+    if(btn){ btn.disabled = false; btn.textContent = oldTxt; }
   }
 }
 async function saveAccount(){
