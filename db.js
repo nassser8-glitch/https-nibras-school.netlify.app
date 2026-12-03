@@ -106,6 +106,33 @@ async function initSchema() {
     await client.query(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check`);
     await client.query(`ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('ADMIN','AGENT','COUNSELOR','TEACHER','ADMINISTRATIVE','SCHOOL_AGENT','STUDENT'))`);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS plain_password TEXT`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_email TEXT`);
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ`);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id         TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at    TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        ip         TEXT
+      )`);
+    await client.query(`CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens(user_id, created_at DESC)`);
+    await client.query(`CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx ON password_reset_tokens(expires_at)`);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS email_verification_tokens (
+        id            TEXT PRIMARY KEY,
+        user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        pending_email TEXT NOT NULL,
+        token_hash    TEXT NOT NULL UNIQUE,
+        expires_at    TIMESTAMPTZ NOT NULL,
+        used_at       TIMESTAMPTZ,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        ip            TEXT
+      )`);
+    await client.query(`CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx ON email_verification_tokens(user_id, created_at DESC)`);
     await client.query(`
       CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY,
@@ -126,6 +153,21 @@ async function initSchema() {
         value      JSONB NOT NULL DEFAULT 'false'::jsonb,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )`);
+    await client.query(`
+      INSERT INTO app_flags (key, value)
+      VALUES ('email_verified_backfill_v1', 'false'::jsonb)
+      ON CONFLICT (key) DO NOTHING`);
+    const backfillFlag = await client.query(`SELECT value FROM app_flags WHERE key = 'email_verified_backfill_v1'`);
+    if (backfillFlag.rows[0] && backfillFlag.rows[0].value !== true) {
+      await client.query(`
+        UPDATE users
+           SET email_verified = true,
+               email_verified_at = COALESCE(email_verified_at, now())
+         WHERE email IS NOT NULL
+           AND trim(email) <> ''
+           AND email !~* '@(nibras|school|local|example|test)(\\.|$)'`);
+      await client.query(`UPDATE app_flags SET value = 'true'::jsonb, updated_at = now() WHERE key = 'email_verified_backfill_v1'`);
+    }
     await client.query(`
       CREATE TABLE IF NOT EXISTS school_data (
         school     TEXT PRIMARY KEY CHECK (school IN ('BOYS','GIRLS')),
@@ -393,17 +435,23 @@ async function countAdmins() {
 }
 async function insertUser(u) {
   assertSupportedSchool(u.school); // يمنع إنشاء حساب BOYS (بلا migration)
+  const emailVal = (u.email == null || !String(u.email).trim()) ? null : String(u.email).toLowerCase().trim();
+  const hasExplicitVerified = typeof u.email_verified === 'boolean';
   await pool.query(
-    `INSERT INTO users (id, school, name, email, username, password_hash, plain_password, role, active, first_login, granted, data)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+    `INSERT INTO users (id, school, name, email, email_verified, email_verified_at, username, password_hash, plain_password, role, active, first_login, granted, data)
+     VALUES ($1,$2,$3,$4,$13,$14,$5,$6,$7,$8,$9,$10,$11,$12)
      ON CONFLICT (id) DO UPDATE SET
-       name=EXCLUDED.name, email=EXCLUDED.email, username=EXCLUDED.username,
+       name=EXCLUDED.name, email=EXCLUDED.email,
+       email_verified=CASE WHEN $15 THEN EXCLUDED.email_verified ELSE users.email_verified END,
+       email_verified_at=CASE WHEN $15 AND EXCLUDED.email_verified THEN COALESCE(users.email_verified_at, now()) ELSE users.email_verified_at END,
+       username=EXCLUDED.username,
        password_hash=EXCLUDED.password_hash,
        plain_password=COALESCE(EXCLUDED.plain_password, users.plain_password),
        role=EXCLUDED.role, active=EXCLUDED.active, first_login=EXCLUDED.first_login,
        granted=EXCLUDED.granted, data=EXCLUDED.data`,
-    [u.id, u.school, u.name, (u.email == null || !String(u.email).trim()) ? null : String(u.email).toLowerCase().trim(), u.username ? String(u.username).trim().toLowerCase() : null,
-     u.password_hash, u.plain_password || null, u.role, u.active !== false, !!u.first_login, u.granted === true, JSON.stringify(u.data || {})]);
+    [u.id, u.school, u.name, emailVal, u.username ? String(u.username).trim().toLowerCase() : null,
+     u.password_hash, u.plain_password || null, u.role, u.active !== false, !!u.first_login, u.granted === true, JSON.stringify(u.data || {}),
+     u.email_verified === true, u.email_verified === true ? new Date() : null, hasExplicitVerified]);
 }
 
 // إنشاء حساب طالبة ومرآته وسجلها في معاملة واحدة؛ لا تستخدم هذه العملية
@@ -1363,6 +1411,204 @@ async function listPlanWeeklyProgress(school, planId) {
   }));
 }
 
+async function countRecentPasswordResetRequests(userId, windowMs) {
+  const r = await pool.query(
+    `SELECT count(*)::int AS n, max(created_at) AS last_at
+       FROM password_reset_tokens
+      WHERE user_id = $1
+        AND created_at > now() - ($2::float/1000 || ' seconds')::interval`,
+    [userId, windowMs]
+  );
+  return r.rows[0] || { n: 0, last_at: null };
+}
+async function createPasswordResetToken({ id, userId, tokenHash, ttlMs, ip }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`,
+      [userId]
+    );
+    await client.query(
+      `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, ip)
+       VALUES ($1, $2, $3, now() + ($4::float/1000 || ' seconds')::interval, $5)`,
+      [id, userId, tokenHash, ttlMs, ip || null]
+    );
+    await client.query('COMMIT');
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+async function findValidPasswordResetToken(tokenHash) {
+  const r = await pool.query(
+    `SELECT t.id, t.user_id, t.expires_at, t.used_at, u.username, u.name, u.school, u.role, u.active, u.email, u.email_verified
+       FROM password_reset_tokens t
+       JOIN users u ON u.id = t.user_id
+      WHERE t.token_hash = $1
+        AND t.used_at IS NULL
+        AND t.expires_at > now()
+        AND u.active = true`,
+    [tokenHash]
+  );
+  return r.rows[0] || null;
+}
+async function consumePasswordResetTokenAndUpdatePassword({ tokenHash, passwordHash, plainPassword }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const tok = await client.query(
+      `UPDATE password_reset_tokens
+          SET used_at = now()
+        WHERE token_hash = $1
+          AND used_at IS NULL
+          AND expires_at > now()
+        RETURNING *`,
+      [tokenHash]
+    );
+    if (!tok.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const userId = tok.rows[0].user_id;
+    const uRes = await client.query('SELECT * FROM users WHERE id = $1 AND active = true FOR UPDATE', [userId]);
+    if (!uRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const upd = await client.query(
+      `UPDATE users
+          SET password_hash = $2,
+              plain_password = $3,
+              first_login = false
+        WHERE id = $1
+        RETURNING *`,
+      [userId, passwordHash, plainPassword || null]
+    );
+    await client.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+    await client.query('COMMIT');
+    return upd.rows[0] || null;
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+async function emailExistsForOtherUser(email, excludeUserId) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return false;
+  const r = await pool.query(
+    `SELECT 1 FROM users WHERE lower(email) = $1 AND id <> $2 LIMIT 1`,
+    [clean, String(excludeUserId || '')]
+  );
+  return r.rows.length > 0;
+}
+
+async function countRecentEmailVerificationRequests(userId, windowMs) {
+  const r = await pool.query(
+    `SELECT count(*)::int AS n, max(created_at) AS last_at
+       FROM email_verification_tokens
+      WHERE user_id = $1
+        AND created_at > now() - ($2::float/1000 || ' seconds')::interval`,
+    [userId, windowMs]
+  );
+  return r.rows[0] || { n: 0, last_at: null };
+}
+async function createEmailVerificationToken({ id, userId, pendingEmail, tokenHash, ttlMs, ip }) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE email_verification_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`,
+      [userId]
+    );
+    await client.query(
+      `UPDATE users SET pending_email = $2 WHERE id = $1`,
+      [userId, String(pendingEmail).toLowerCase().trim()]
+    );
+    await client.query(
+      `INSERT INTO email_verification_tokens (id, user_id, pending_email, token_hash, expires_at, ip)
+       VALUES ($1, $2, $3, $4, now() + ($5::float/1000 || ' seconds')::interval, $6)`,
+      [id, userId, String(pendingEmail).toLowerCase().trim(), tokenHash, ttlMs, ip || null]
+    );
+    await client.query('COMMIT');
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+async function consumeEmailVerificationToken(tokenHash) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const tok = await client.query(
+      `UPDATE email_verification_tokens
+          SET used_at = now()
+        WHERE token_hash = $1
+          AND used_at IS NULL
+          AND expires_at > now()
+        RETURNING *`,
+      [tokenHash]
+    );
+    if (!tok.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const { user_id: userId, pending_email: pendingEmail } = tok.rows[0];
+    const dup = await client.query(
+      `SELECT 1 FROM users WHERE lower(email) = lower($1) AND id <> $2 LIMIT 1`,
+      [pendingEmail, userId]
+    );
+    if (dup.rows.length) {
+      await client.query('ROLLBACK');
+      const err = new Error('email_in_use');
+      err.code = 'email_in_use';
+      throw err;
+    }
+    const upd = await client.query(
+      `UPDATE users
+          SET email = $2,
+              email_verified = true,
+              email_verified_at = now(),
+              pending_email = NULL
+        WHERE id = $1 AND active = true
+        RETURNING *`,
+      [userId, pendingEmail]
+    );
+    if (!upd.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    await client.query('COMMIT');
+    return upd.rows[0];
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+async function setUserEmailByAdmin(userId, email, verified = true) {
+  const cleanEmail = email ? String(email).toLowerCase().trim() : null;
+  const isVerified = !!(cleanEmail && verified !== false);
+  const r = await pool.query(
+    `UPDATE users
+        SET email = $2,
+            email_verified = $3,
+            email_verified_at = CASE WHEN $3 THEN now() ELSE NULL END,
+            pending_email = NULL
+      WHERE id = $1
+      RETURNING *`,
+    [userId, cleanEmail, isVerified]
+  );
+  return r.rows[0] || null;
+}
+
 module.exports = {
   pool, SCHOOLS,
   REQUIRED_DB_NAME, ALLOWED_DB_HOST, ALLOWED_DB_PORT,
@@ -1376,6 +1622,8 @@ module.exports = {
   updateUserPasswordHash, updateUserPlainPassword, updateUserProfile, grantUserAccess, clearFirstLogin,
   setUserActive, deactivateUser, setUserSchool, updateUserIdentity, setUserUsername,
   createSession, sessionByTokenHash, touchSession, deleteSession, deleteUserSessions, sweepSessions, finalizeLogin,
+  countRecentPasswordResetRequests, createPasswordResetToken, findValidPasswordResetToken, consumePasswordResetTokenAndUpdatePassword,
+  countRecentEmailVerificationRequests, createEmailVerificationToken, consumeEmailVerificationToken, setUserEmailByAdmin, emailExistsForOtherUser,
   repairTeacherFirstLoginFromEvidence,
   activateTeachersSafely,
   getSupervisionSchedule, replaceSupervisionSchedule, getSupervisionForDate,

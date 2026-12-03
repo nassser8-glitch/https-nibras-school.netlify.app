@@ -91,39 +91,104 @@ function getMailer() {
   }
   return mailTransporter;
 }
-// إرسال عبر REST API الخاصة بـ Brevo (يعمل من Render لأن منافذ SMTP 587/465 محجوبة
-// بينما api.brevo.com:443 متاحة). المفتاح يُقرأ من MAIL_PASS (xkeysib-...) أو MAIL_API_KEY.
-async function sendResetEmail(toEmail, code, expiresInMin) {
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const FAKE_EMAIL_DOMAINS_RE = /@(nibras|school|local|example|test)(\.|$)/i;
+function isRealEmail(email) {
+  const e = String(email || '').trim().toLowerCase();
+  return EMAIL_RE.test(e) && !FAKE_EMAIL_DOMAINS_RE.test(e);
+}
+function buildPublicBaseUrl(req) {
+  const configured = envOrSecret('PUBLIC_BASE_URL', '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(configured)) return configured;
+  const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+  const proto = (protoHeader === 'http' || protoHeader === 'https') ? protoHeader : 'https';
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  if (!host || /[\r\n\s@]/.test(host)) return '';
+  return proto + '://' + host;
+}
+function escapeMailHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function hasMailConfigured() {
   const apiKey = envOrSecret('MAIL_API_KEY', '') || (MAIL_PASS && String(MAIL_PASS).indexOf('xkeysib-') === 0 ? MAIL_PASS : '');
-  if (!apiKey) return false;
-  try {
-    const payload = {
-      sender: { email: MAIL_FROM, name: 'نظام نبراس' },
-      to: [{ email: toEmail }],
-      subject: 'نبراس — رمز استعادة الرقم السري',
-      textContent: 'نظام نبراس\n\nرمز استعادة الرقم السري الخاص بك هو: ' + code + '\nالرمز صالح لمدة ' + expiresInMin + ' دقائق.\n\nإذا لم تطلب هذا الرمز، تجاهل هذه الرسالة.',
-      htmlContent: '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;max-width:520px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;padding:24px;color:#1f2937">'
-        + '<h2 style="color:#0f766e;margin:0 0 8px">نظام نبراس</h2>'
-        + '<p>رمز استعادة الرقم السري الخاص بك هو:</p>'
-        + '<div style="font-size:34px;font-weight:800;text-align:center;background:#f1f5f9;border-radius:8px;padding:14px;direction:ltr">' + code.split('').join('&nbsp;') + '</div>'
-        + '<p>الرمز صالح لمدة <b>' + expiresInMin + ' دقائق</b>.</p>'
-        + '<p style="color:#64748b;font-size:13px">إذا لم تطلب هذا الرمز، تجاهل هذه الرسالة.</p>'
-        + '</div>',
-    };
-    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: { 'api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (resp.status === 201 || resp.status === 200) return true;
-    const detail = await resp.text().catch(() => '');
-    console.error('[mail] فشل إرسال البريد عبر API:', resp.status, detail, '| to=', toEmail);
-    return false;
-  } catch (e) {
-    console.error('[mail] فشل إرسال البريد:', e.message, '| to=', toEmail);
-    return false;
+  return !!(apiKey || getMailer());
+}
+// إرسال بريد إلكتروني عبر Brevo REST API أو خادم SMTP الموثوق (Nodemailer)
+async function sendTransactionalEmail({ to, subject, text, html }) {
+  const toEmail = String(to || '').trim().toLowerCase();
+  if (!isRealEmail(toEmail)) return false;
+  const apiKey = envOrSecret('MAIL_API_KEY', '') || (MAIL_PASS && String(MAIL_PASS).indexOf('xkeysib-') === 0 ? MAIL_PASS : '');
+  if (apiKey) {
+    try {
+      const payload = {
+        sender: { email: MAIL_FROM || MAIL_USER, name: 'نظام نبراس' },
+        to: [{ email: toEmail }],
+        subject,
+        textContent: text,
+        htmlContent: html,
+      };
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (resp.status === 201 || resp.status === 200) return true;
+      const detail = await resp.text().catch(() => '');
+      console.error('[mail] فشل إرسال البريد عبر API:', resp.status, detail, '| to=', toEmail);
+    } catch (e) {
+      console.error('[mail] فشل إرسال البريد عبر API:', e.message, '| to=', toEmail);
+    }
   }
+  const transporter = getMailer();
+  if (transporter) {
+    try {
+      await transporter.sendMail({
+        from: MAIL_FROM ? `"نظام نبراس" <${MAIL_FROM}>` : MAIL_USER,
+        to: toEmail,
+        subject,
+        text,
+        html,
+      });
+      return true;
+    } catch (e) {
+      console.error('[mail] فشل إرسال البريد عبر SMTP:', e.message, '| to=', toEmail);
+    }
+  }
+  return false;
+}
+async function sendResetLinkEmail(toEmail, resetUrl, userName, expiresInMin) {
+  const safeName = escapeMailHtml(userName || 'المستخدم');
+  const safeUrl = escapeMailHtml(resetUrl);
+  const text = `نظام نبراس\n\nمرحباً ${userName || ''}،\nتلقينا طلباً لاستعادة كلمة المرور لحسابك.\nاستخدم الرابط التالي لتعيين كلمة مرور جديدة (صالح لمدة ${expiresInMin} دقائق ويُستخدم مرة واحدة فقط):\n${resetUrl}\n\nإذا لم تطلب استعادة كلمة المرور، يمكنك تجاهل هذه الرسالة بأمان.`;
+  const html = `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;max-width:540px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;padding:24px;color:#1f2937;background:#ffffff">`
+    + `<h2 style="color:#db2777;margin:0 0 12px">نظام نبراس — استعادة كلمة المرور</h2>`
+    + `<p style="margin:0 0 10px">مرحباً <b>${safeName}</b>،</p>`
+    + `<p style="margin:0 0 16px">تلقينا طلباً لإعادة تعيين كلمة المرور الخاصة بحسابك. اضغط على الزر أدناه لتعيين كلمة مرور جديدة:</p>`
+    + `<div style="text-align:center;margin:22px 0"><a href="${safeUrl}" style="display:inline-block;background:#db2777;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 26px;border-radius:8px;font-size:15px">إعادة تعيين كلمة المرور</a></div>`
+    + `<p style="font-size:13px;color:#475569;margin:0 0 8px">هذا الرابط صالح لمدة <b>${expiresInMin} دقائق</b> ويُستخدم <b>مرة واحدة فقط</b>.</p>`
+    + `<p style="font-size:12px;color:#64748b;word-break:break-all;direction:ltr;text-align:left;background:#f8fafc;padding:10px;border-radius:6px">${safeUrl}</p>`
+    + `<p style="color:#64748b;font-size:12.5px;margin:14px 0 0">إذا لم تطلب هذا الإجراء، يرجى تجاهل هذه الرسالة ولن يتغير أي شيء في حسابك.</p>`
+    + `</div>`;
+  return sendTransactionalEmail({ to: toEmail, subject: 'نبراس — رابط استعادة كلمة المرور', text, html });
+}
+async function sendVerificationLinkEmail(toEmail, verifyUrl, userName, expiresInMin) {
+  const safeName = escapeMailHtml(userName || 'المستخدم');
+  const safeUrl = escapeMailHtml(verifyUrl);
+  const text = `نظام نبراس\n\nمرحباً ${userName || ''}،\nلتأكيد ملكية بريدك الإلكتروني وربطه بحسابك في نظام نبراس، افتح الرابط التالي (صالح لمدة ${expiresInMin} دقيقة):\n${verifyUrl}\n\nإذا لم تطلب ربط هذا البريد، تجاهل هذه الرسالة.`;
+  const html = `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;max-width:540px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;padding:24px;color:#1f2937;background:#ffffff">`
+    + `<h2 style="color:#db2777;margin:0 0 12px">نظام نبراس — التحقق من البريد الإلكتروني</h2>`
+    + `<p style="margin:0 0 10px">مرحباً <b>${safeName}</b>،</p>`
+    + `<p style="margin:0 0 16px">يرجى تأكيد ملكيتك لهذا البريد الإلكتروني لاعتماده في استعادة كلمة المرور:</p>`
+    + `<div style="text-align:center;margin:22px 0"><a href="${safeUrl}" style="display:inline-block;background:#db2777;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 26px;border-radius:8px;font-size:15px">تأكيد البريد الإلكتروني</a></div>`
+    + `<p style="font-size:13px;color:#475569;margin:0 0 8px">هذا الرابط صالح لمدة <b>${expiresInMin} دقيقة</b> ويُستخدم مرة واحدة.</p>`
+    + `<p style="font-size:12px;color:#64748b;word-break:break-all;direction:ltr;text-align:left;background:#f8fafc;padding:10px;border-radius:6px">${safeUrl}</p>`
+    + `<p style="color:#64748b;font-size:12.5px;margin:14px 0 0">إذا لم تطلب ربط هذا البريد بحسابك، تجاهل هذه الرسالة.</p>`
+    + `</div>`;
+  return sendTransactionalEmail({ to: toEmail, subject: 'نبراس — تأكيد البريد الإلكتروني', text, html });
+}
+async function sendResetEmail(toEmail, code, expiresInMin) {
+  return sendResetLinkEmail(toEmail, buildPublicBaseUrl({ headers: {}, protocol: 'https', get: () => '' }) || '', code, expiresInMin);
 }
 
 /* إرسال بريد مع مرفق (ملف Excel ببيانات الدخول) عبر Brevo REST API */
@@ -416,7 +481,7 @@ function requireAuth(req, res, next) {
   }).catch(fail(res));
 }
 function sendUser(u, sessionRow, viewerRole) {
-  const user = { id: u.id, school: u.school, name: fixPersonName(u.name), username: u.username, email: u.email, role: u.role, active: u.active, firstLogin: u.first_login, granted: u.granted !== false, ...(u.data || {}) };
+  const user = { id: u.id, school: u.school, name: fixPersonName(u.name), username: u.username, email: u.email, emailVerified: !!u.email_verified, pendingEmail: u.pending_email || null, role: u.role, active: u.active, firstLogin: u.first_login, granted: u.granted !== false, ...(u.data || {}) };
   if (viewerRole === 'ADMIN' && u.plain_password) user.plain_password = u.plain_password;
   STRIP_FIELDS.forEach(f => delete user[f]);
   if (sessionRow) user.session = { created: sessionRow.created_at, expires: sessionRow.expires_at };
@@ -766,40 +831,77 @@ app.get('/api/supervision/history', requireAuth, (req, res) => {
   })().catch(fail(res));
 });
 
+const EMAIL_VERIFY_TTL_MS = 30 * 60 * 1000;
+async function initiateEmailVerification(user, rawEmail, req) {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  if (!isRealEmail(email)) return { ok: false, status: 400, error: 'bad_email' };
+  if (await db.emailExistsForOtherUser(email, user.id)) return { ok: false, status: 409, error: 'email_in_use' };
+  const recent = await db.countRecentEmailVerificationRequests(user.id, 15 * 60 * 1000);
+  if (recent.n >= 3) return { ok: false, status: 429, error: 'rate_limited' };
+  if (recent.last_at && (Date.now() - new Date(recent.last_at).getTime()) < 60 * 1000) {
+    return { ok: false, status: 429, error: 'rate_limited' };
+  }
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  await db.createEmailVerificationToken({
+    id: 'evt_' + crypto.randomBytes(8).toString('hex'),
+    userId: user.id,
+    pendingEmail: email,
+    tokenHash,
+    ttlMs: EMAIL_VERIFY_TTL_MS,
+    ip: req.ip,
+  });
+  await updateSchoolUser(user.school, user.id, { pendingEmail: email });
+  const baseUrl = buildPublicBaseUrl(req);
+  const verifyUrl = baseUrl + '/verify-email?token=' + encodeURIComponent(rawToken);
+  const sent = await sendVerificationLinkEmail(email, verifyUrl, user.name, Math.round(EMAIL_VERIFY_TTL_MS / 60000));
+  if (!sent) return { ok: false, status: 503, error: 'mail_unavailable', pendingEmail: email };
+  return { ok: true, pendingEmail: email, expiresInMin: Math.round(EMAIL_VERIFY_TTL_MS / 60000) };
+}
+
 app.post('/api/auth/change-password', requireAuth, (req, res) => {
   (async () => {
     if (rateLimit('chpwd', 6, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const targetId = req.body && (req.body.userId || req.body.id);
+    if (targetId && String(targetId) !== String(req.session.user_id)) return res.status(403).json({ error: 'forbidden' });
     const pw = String(req.body && req.body.newPassword || '');
     if (pw && !PASSWORD_RE.test(pw)) return res.status(400).json({ error: 'weak_password', min: PASSWORD_MIN });
     const me = await db.userById(req.session.user_id);
     if (!me) return res.status(401).json({ error: 'unauthorized' });
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'bad_email' });
-    // كل التحقق نجح — نطبّق التغييرات (كلمة المرور اختيارية ثم البريد)
+    if (email && !isRealEmail(email)) return res.status(400).json({ error: 'bad_email' });
     if (pw) {
       const hash = await bcrypt.hash(pw, BCRYPT_ROUNDS);
       await db.updateUserPasswordHash(me.id, hash, false);
       await db.updateUserPlainPassword(me.id, pw);
     }
-    const after = await db.userById(me.id);
-    if (email) {
-      await db.insertUser(Object.assign({}, after, { email }));
-      await updateSchoolUser(req.session.school, me.id, { email });
-    }
+    await db.clearFirstLogin(me.id);
     await updateSchoolUser(req.session.school, me.id, { firstLogin: false });
+    let verificationSent = false;
+    let pendingEmail = null;
+    let mailError = null;
+    if (email && (email !== String(me.email || '').toLowerCase() || !me.email_verified)) {
+      const vRes = await initiateEmailVerification(me, email, req);
+      if (vRes.ok) { verificationSent = true; pendingEmail = vRes.pendingEmail; }
+      else if (vRes.error === 'rate_limited') return res.status(429).json({ error: 'rate_limited' });
+      else if (vRes.error === 'email_in_use') return res.status(409).json({ error: 'email_in_use' });
+      else { mailError = vRes.error; pendingEmail = email; }
+    }
     const u = await db.userById(me.id);
-    res.json({ ok: true, user: sendUser(u, req.session, req.session.role) });
+    res.json({ ok: true, verificationSent, pendingEmail, mailError, user: sendUser(u, req.session, req.session.role) });
   })().catch(fail(res));
 });
 
 app.post('/api/auth/update-profile', requireAuth, (req, res) => {
   (async () => {
     if (rateLimit('profile', 12, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const targetId = req.body && (req.body.userId || req.body.id);
+    if (targetId && String(targetId) !== String(req.session.user_id)) return res.status(403).json({ error: 'forbidden' });
     let u = await db.userById(req.session.user_id);
     if (!u) return res.status(401).json({ error: 'unauthorized' });
 
     const email = String(req.body && req.body.email || '').trim().toLowerCase();
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'bad_email' });
+    if (email && !isRealEmail(email)) return res.status(400).json({ error: 'bad_email' });
     const pw = String(req.body && req.body.newPassword || '');
     if (pw) {
       if (!PASSWORD_RE.test(pw)) return res.status(400).json({ error: 'weak_password', min: PASSWORD_MIN });
@@ -809,12 +911,62 @@ app.post('/api/auth/update-profile', requireAuth, (req, res) => {
       await updateSchoolUser(u.school, u.id, { firstLogin: false });
       u = await db.userById(u.id);
     }
-    if (email) {
-      await db.insertUser(Object.assign({}, u, { email }));
-      await updateSchoolUser(u.school, u.id, { email });
+    let verificationSent = false;
+    let pendingEmail = null;
+    let mailError = null;
+    if (email && (email !== String(u.email || '').toLowerCase() || !u.email_verified)) {
+      const vRes = await initiateEmailVerification(u, email, req);
+      if (vRes.ok) { verificationSent = true; pendingEmail = vRes.pendingEmail; }
+      else if (vRes.error === 'rate_limited') return res.status(429).json({ error: 'rate_limited' });
+      else if (vRes.error === 'email_in_use') return res.status(409).json({ error: 'email_in_use' });
+      else { mailError = vRes.error; pendingEmail = email; }
     }
     const updated = await db.userById(u.id);
-    res.json({ ok: true, user: sendUser(updated, req.session, req.session.role) });
+    res.json({ ok: true, verificationSent, pendingEmail, mailError, user: sendUser(updated, req.session, req.session.role) });
+  })().catch(fail(res));
+});
+
+app.post('/api/auth/request-email-verification', requireAuth, (req, res) => {
+  (async () => {
+    if (rateLimit('email_verify_req', 5, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const targetId = req.body && (req.body.userId || req.body.id);
+    if (targetId && String(targetId) !== String(req.session.user_id)) return res.status(403).json({ error: 'forbidden' });
+    const me = await db.userById(req.session.user_id);
+    if (!me) return res.status(401).json({ error: 'unauthorized' });
+    const email = String(req.body && req.body.email || '').trim().toLowerCase();
+    if (!isRealEmail(email)) return res.status(400).json({ error: 'invalid_email' });
+    const vRes = await initiateEmailVerification(me, email, req);
+    if (!vRes.ok) return res.status(vRes.status || 400).json({ error: vRes.error, pendingEmail: vRes.pendingEmail || null });
+    const updated = await db.userById(me.id);
+    res.json({ ok: true, pendingEmail: vRes.pendingEmail, expiresInMin: vRes.expiresInMin, user: sendUser(updated, req.session, req.session.role) });
+  })().catch(fail(res));
+});
+
+app.post('/api/auth/verify-email', (req, res) => {
+  (async () => {
+    if (rateLimit('email_verify_confirm', 15, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const rawToken = String(req.body && req.body.token || '').trim();
+    if (!/^[a-f0-9]{64}$/i.test(rawToken)) return res.status(400).json({ error: 'invalid_token' });
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    let updated;
+    try {
+      updated = await db.consumeEmailVerificationToken(tokenHash);
+    } catch (e) {
+      if (e && e.code === 'email_in_use') return res.status(409).json({ error: 'email_in_use' });
+      throw e;
+    }
+    if (!updated) return res.status(400).json({ error: 'invalid_or_expired' });
+    await updateSchoolUser(updated.school, updated.id, { email: updated.email, emailVerified: true, pendingEmail: null });
+    if (updated.role === 'STUDENT') {
+      await db.mutateSchoolData(updated.school, (d) => {
+        if (!d || !Array.isArray(d.students)) return { changed: false };
+        const st = d.students.find(s => s && String(s.id) === String(updated.id));
+        if (!st) return { changed: false };
+        st.email = updated.email;
+        return { changed: true };
+      });
+    }
+    res.json({ ok: true, email: updated.email, username: updated.username });
   })().catch(fail(res));
 });
 
@@ -836,67 +988,98 @@ app.post('/api/auth/update-phone', requireAuth, (req, res) => {
   })().catch(fail(res));
 });
 
-/* ============ استعادة كلمة المرور (رمز يظهر على الشاشة — لا خدمة إيميل) ============ */
+/* ============ استعادة كلمة المرور (رابط آمن عبر البريد الموثق فقط — بدون عرض رمز) ============ */
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 app.post('/api/auth/forgot-password', (req, res) => {
   (async () => {
     if (rateLimit('forgot', 5, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
-    const login = String(req.body && (req.body.email || req.body.login) || '').trim().toLowerCase();
+    const login = String(req.body && (req.body.login || req.body.email) || '').trim().toLowerCase();
     if (!login) return res.status(400).json({ error: 'missing' });
-    // الدخول بالاسم أو البريد: الاسم فريد فلا لبس في تحديد الحساب المستهدف (البريد قد يتكرر)
+
     let candidates;
-    if (login.includes('@')) candidates = await db.usersByEmail(login);
-    else if (typeof db.usersByUsername === 'function') candidates = await db.usersByUsername(login);
-    else { const single = await db.userByUsername(login); candidates = single ? [single] : []; }
-    if (!candidates.length) return res.status(404).json({ error: 'not_found' });
-    const active = candidates.filter(c => c.active);
-    if (!active.length) return res.status(404).json({ error: 'not_found' });
-    const u = active[0];
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    for (const c of active) {
-      await db.updateUserProfile(c.id, { data: Object.assign({}, c.data, { resetCode: code, resetExpires: Date.now() + RESET_CODE_TTL_MS }) });
+    if (login.includes('@')) {
+      candidates = (await db.usersByEmail(login)).filter(c => c && c.active && c.email_verified && isRealEmail(c.email));
+    } else if (typeof db.usersByUsername === 'function') {
+      candidates = (await db.usersByUsername(login)).filter(c => c && c.active);
+    } else {
+      const single = await db.userByUsername(login);
+      candidates = (single && single.active) ? [single] : [];
     }
-    // اسم/أسماء الحسابات المطابقة ليظهر للمستخدم قبل تطبيق الرمز (يتجنب تغيير حساب خاطئ)
-    const names = active.map(c => c.name);
-    // البريد الافتراضي للأنظمة (مثل @nibras.local أو @school.local) غير قابل للاستلام الفعلي:
-    // نعرض الرمز على الشاشة مباشرة بدل محاولة إرسال إلى عنوان غير موجود.
-    const FAKE_DOMAINS = /@(nibras|school|local|example|test)(\.|$)/i;
-    if (!u.email || FAKE_DOMAINS.test(String(u.email))) {
-      return res.json({ ok: true, code, expiresInMin: 10, fallback: true, names });
+
+    if (!candidates.length) {
+      return res.json({ ok: true, status: 'sent_if_verified' });
     }
-    // إرسال الرمز إلى بريد المستخدم عبر SMTP (nassser8@gmail.com). إن لم يُضبط البريد: نعرضه في الاستجابة (وضع التطوير).
-    const sent = await sendResetEmail(u.email, code, Math.round(RESET_CODE_TTL_MS / 60000));
-    res.json(sent ? { ok: true, expiresInMin: 10, names } : { ok: true, code, expiresInMin: 10, fallback: true, names });
+
+    // الحسابات التي لا تحتوي على بريد إلكتروني موثق تُحال إلى الإدارة لاستكمال التحقق والتحديث
+    const verifiedUsers = candidates.filter(c => c.email && c.email_verified && isRealEmail(c.email));
+    if (!verifiedUsers.length) {
+      return res.status(200).json({ ok: false, error: 'no_verified_email', needsAdmin: true });
+    }
+
+    const u = verifiedUsers[0];
+    const recent = await db.countRecentPasswordResetRequests(u.id, 15 * 60 * 1000);
+    if (recent.n >= 3) return res.status(429).json({ error: 'rate_limited' });
+    if (recent.last_at && (Date.now() - new Date(recent.last_at).getTime()) < 60 * 1000) {
+      return res.status(429).json({ error: 'rate_limited' });
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    await db.createPasswordResetToken({
+      id: 'prt_' + crypto.randomBytes(8).toString('hex'),
+      userId: u.id,
+      tokenHash,
+      ttlMs: RESET_CODE_TTL_MS,
+      ip: req.ip,
+    });
+
+    const baseUrl = buildPublicBaseUrl(req);
+    const resetUrl = baseUrl + '/reset-password?token=' + encodeURIComponent(rawToken);
+    const sent = await sendResetLinkEmail(u.email, resetUrl, u.name, Math.round(RESET_CODE_TTL_MS / 60000));
+    if (!sent) {
+      return res.status(503).json({ error: 'mail_unavailable' });
+    }
+    return res.json({ ok: true, expiresInMin: Math.round(RESET_CODE_TTL_MS / 60000) });
+  })().catch(fail(res));
+});
+
+app.get('/api/auth/reset-password/validate', (req, res) => {
+  (async () => {
+    if (rateLimit('reset_val', 20, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const rawToken = String(req.query && req.query.token || '').trim();
+    if (!/^[a-f0-9]{64}$/i.test(rawToken)) return res.status(400).json({ ok: false, error: 'invalid_token' });
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const row = await db.findValidPasswordResetToken(tokenHash);
+    if (!row) return res.status(400).json({ ok: false, error: 'invalid_or_expired' });
+    res.json({ ok: true, username: row.username, name: fixPersonName(row.name), expiresAt: row.expires_at });
+  })().catch(fail(res));
+});
+
+app.post('/api/auth/reset-password', (req, res) => {
+  (async () => {
+    if (rateLimit('reset_apply', 10, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const rawToken = String(req.body && req.body.token || '').trim();
+    const pw = String(req.body && req.body.newPassword || '');
+    const confirmPw = req.body && req.body.confirmPassword;
+    if (!/^[a-f0-9]{64}$/i.test(rawToken) || !pw) return res.status(400).json({ error: 'missing' });
+    if (confirmPw !== undefined && String(confirmPw) !== pw) return res.status(400).json({ error: 'password_mismatch' });
+    if (!PASSWORD_RE.test(pw)) return res.status(400).json({ error: 'weak_password', min: PASSWORD_MIN });
+
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const hash = await bcrypt.hash(pw, BCRYPT_ROUNDS);
+    const updatedUser = await db.consumePasswordResetTokenAndUpdatePassword({
+      tokenHash,
+      passwordHash: hash,
+      plainPassword: pw,
+    });
+    if (!updatedUser) return res.status(400).json({ error: 'invalid_or_expired' });
+    await updateSchoolUser(updatedUser.school, updatedUser.id, { firstLogin: false });
+    res.json({ ok: true });
   })().catch(fail(res));
 });
 
 app.post('/api/auth/recover-password', (req, res) => {
-  (async () => {
-    if (rateLimit('recover', 8, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
-    const login = String(req.body && (req.body.email || req.body.login) || '').trim().toLowerCase();
-    const code = String(req.body && req.body.code || '').trim();
-    const pw = String(req.body && req.body.newPassword || '');
-    if (!login || !code || !pw) return res.status(400).json({ error: 'missing' });
-    let candidates;
-    if (login.includes('@')) candidates = await db.usersByEmail(login);
-    else if (typeof db.usersByUsername === 'function') candidates = await db.usersByUsername(login);
-    else { const single = await db.userByUsername(login); candidates = single ? [single] : []; }
-    let u = candidates.find(c => c.active && c.data && String(c.data.resetCode) === code);
-    if (!u) return res.status(400).json({ error: 'bad_code' });
-    const exp = u.data && u.data.resetExpires;
-    if (!exp || exp < Date.now()) return res.status(400).json({ error: 'code_expired' });
-    if (!PASSWORD_RE.test(pw)) return res.status(400).json({ error: 'weak_password', min: PASSWORD_MIN });
-    const hash = await bcrypt.hash(pw, BCRYPT_ROUNDS);
-    await db.updateUserPasswordHash(u.id, hash, false);
-    await db.updateUserPlainPassword(u.id, pw);
-    const cleanData = Object.assign({}, u.data);
-    delete cleanData.resetCode;
-    delete cleanData.resetExpires;
-    await db.updateUserProfile(u.id, { data: cleanData });
-    await updateSchoolUser(u.school, u.id, { firstLogin: false });
-    await db.deleteUserSessions(u.id);
-    res.json({ ok: true });
-  })().catch(fail(res));
+  res.status(410).json({ error: 'deprecated_use_reset_link' });
 });
 
 /* =============== إدارة الحسابات (مدير / وكيل) =============== */
@@ -932,7 +1115,7 @@ app.post('/api/auth/admin/create-user', requireAuth, (req, res) => {
     const preferred = String(req.body && req.body.username || '').trim();
     const username = await db.generateUsername(name, preferred || (isStudent ? name.replace(/\s+/g, '') : email.split('@')[0]));
     const finalEmail = isStudent ? (email || null) : email;
-    await db.insertUser({ id, school, name, email: finalEmail, username, password_hash: hash, plain_password: pw, role, active: true, first_login: !isStudent, granted: true, data: {} });
+    await db.insertUser({ id, school, name, email: finalEmail, email_verified: isRealEmail(finalEmail), username, password_hash: hash, plain_password: pw, role, active: true, first_login: !isStudent, granted: true, data: {} });
     const created = await db.userById(id);
     await appendSchoolUser(school, sendUser(created, null, 'ADMIN'));
     res.json({ ok: true, user: sendUser(created, null, 'ADMIN') });
@@ -1243,6 +1426,66 @@ app.post('/api/auth/admin/reset-password', requireAuth, (req, res) => {
   })().catch(fail(res));
 });
 
+app.post('/api/auth/admin/update-email', requireAuth, (req, res) => {
+  (async () => {
+    if (rateLimit('adm_email', 60, 15 * 60 * 1000, req)) return res.status(429).json({ error: 'rate_limited' });
+    const userId = String(req.body && req.body.userId || '').trim();
+    if (!userId) return res.status(400).json({ error: 'missing_userId' });
+    const target = await db.userById(userId);
+    if (!target) return res.status(404).json({ error: 'not_found' });
+    const allowed = canManageUsers(req.session, target.school)
+      || (target.role === 'STUDENT' && isGirlsAdminStudentManager(req.session));
+    if (!allowed) return res.status(403).json({ error: 'forbidden' });
+
+    const rawEmail = String(req.body && req.body.email || '').trim().toLowerCase();
+    if (rawEmail) {
+      if (!isRealEmail(rawEmail)) return res.status(400).json({ error: 'invalid_email' });
+      if (await db.emailExistsForOtherUser(rawEmail, target.id)) return res.status(409).json({ error: 'email_in_use' });
+      const vRes = await initiateEmailVerification(target, rawEmail, req);
+      if (!vRes.ok) return res.status(vRes.status || 400).json({ error: vRes.error, pendingEmail: vRes.pendingEmail || null });
+      const updated = await db.userById(target.id);
+      return res.json({ ok: true, verificationSent: true, pendingEmail: vRes.pendingEmail, user: sendUser(updated, null, req.session.role) });
+    }
+    const updated = await db.setUserEmailByAdmin(target.id, null, false);
+    await updateSchoolUser(target.school, target.id, {
+      email: null,
+      emailVerified: false,
+      pendingEmail: null,
+    });
+    if (target.role === 'STUDENT') {
+      await db.mutateSchoolData(target.school, (d) => {
+        if (!d || !Array.isArray(d.students)) return { changed: false };
+        const st = d.students.find(s => s && String(s.id) === String(target.id));
+        if (!st) return { changed: false };
+        delete st.email;
+        return { changed: true };
+      });
+    }
+    res.json({ ok: true, verificationSent: false, user: sendUser(updated, null, req.session.role) });
+  })().catch(fail(res));
+});
+
+app.get('/api/auth/admin/email-status', requireAuth, (req, res) => {
+  (async () => {
+    const school = db.SCHOOLS[0];
+    if (!canManageUsers(req.session, school) && !isGirlsAdminStudentManager(req.session)) {
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    const rows = await db.listUsers(school);
+    const list = (rows || []).filter(u => u && u.active).map(u => ({
+      id: u.id,
+      name: fixPersonName(u.name),
+      username: u.username,
+      role: u.role,
+      email: u.email || null,
+      emailVerified: !!u.email_verified,
+      pendingEmail: u.pending_email || null,
+      hasRealEmail: isRealEmail(u.email),
+    }));
+    res.json({ ok: true, users: list });
+  })().catch(fail(res));
+});
+
 // اعتبار حساب معلمة «مُفعّلاً» بدون تغيير كلمة مرورها — يزيل «بانتظار أول دخول» لمن أنهت أول دخول فعلاً
 app.post('/api/auth/admin/mark-activated', requireAuth, (req, res) => {
   (async () => {
@@ -1411,12 +1654,15 @@ app.post('/api/auth/admin/mail-credentials', requireAuth, (req, res) => {
   })().catch(fail(res));
 });
 
-/* ================= قائمة الحسابات للدخول (بلا أي كلمات مرور) ================= */
-app.get('/api/auth/accounts', (req, res) => {
+/* ================= قائمة الحسابات للدخول (محمية للإدارة فقط) ================= */
+app.get('/api/auth/accounts', requireAuth, (req, res) => {
+  if (!canManageUsers(req.session, req.session.school)) {
+    return res.status(403).json({ error: 'forbidden' });
+  }
   db.listAllUsers().then(rows => {
     const accounts = rows
       .filter(u => u.active !== false)
-      .map(u => ({ name: u.name, username: u.username, email: u.email, role: u.role, school: u.school }));
+      .map(u => ({ name: u.name, username: u.username, email: u.email, emailVerified: !!u.email_verified, role: u.role, school: u.school }));
     res.json({ ok: true, accounts });
   }).catch(fail(res));
 });
@@ -4104,6 +4350,14 @@ app.get('/api/weekly-plans/:school/:id/progress', requireAuth, (req, res) => {
   })().catch(fail(res));
 });
 
+app.get(['/reset-password', '/reset-password.html'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(ROOT, 'reset-password.html'));
+});
+app.get(['/verify-email', '/verify-email.html'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(ROOT, 'verify-email.html'));
+});
 app.use(express.static(ROOT, { index: 'index.html', fallthrough: true, etag: true, maxAge: 0 }));
 
 /* ===== الأنشطة والفعاليات — API مخصص (حفظ واسترجاع من قاعدة البيانات) ===== */

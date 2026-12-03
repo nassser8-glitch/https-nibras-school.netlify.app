@@ -4753,8 +4753,7 @@ async function handleLogin(){
     __loginBusy = false;
   }
 }
-/* ============ استعادة كلمة المرور (رمز على الشاشة) ============ */
-let __forgotEmail = '';
+/* ============ استعادة كلمة المرور (رابط آمن عبر البريد الموثق فقط) ============ */
 let __forgotBusy = false;
 function openForgotModal(){
   const overlay = document.createElement('div');
@@ -4763,11 +4762,11 @@ function openForgotModal(){
     <div class="modal-box" style="max-width:440px">
       <div class="modal-head"><h3>استعادة كلمة المرور</h3><button class="modal-close" onclick="closeDetails()">✕</button></div>
       <div id="forgotBody">
-        <p class="muted" style="margin:0 0 12px">أدخل اسم المستخدم (الأفضل) أو البريد الإلكتروني، وسنعرض لك رمز استعادة (صالح 10 دقائق) لتغيير كلمة المرور.</p>
+        <p class="muted" style="margin:0 0 12px">أدخل اسم المستخدم أو البريد الإلكتروني المسجل، وسنرسل رابطاً آمناً لاستعادة كلمة المرور إلى بريدك الإلكتروني الموثق (صالح لمدة 10 دقائق ويُستخدم مرة واحدة).</p>
         <div id="forgotError" class="error-box" style="display:none"></div>
         <label>اسم المستخدم أو البريد الإلكتروني</label>
-        <input id="forgotEmail" class="input" type="text" placeholder="مثال: admin أو admin@nibras.local" style="direction:ltr;text-align:left" />
-        <button class="btn-primary full" style="margin-top:14px" onclick="forgotRequestCode()">طلب رمز الاستعادة</button>
+        <input id="forgotEmail" class="input" type="text" placeholder="أدخل اسم المستخدم أو البريد الإلكتروني" style="direction:ltr;text-align:left" />
+        <button class="btn-primary full" style="margin-top:14px" onclick="forgotRequestCode()">إرسال رابط الاستعادة</button>
         <p style="margin:10px 0 0;text-align:center"><button class="btn-secondary" style="padding:6px 12px;font-size:12px" onclick="closeDetails()">← العودة للصفحة الرئيسية</button></p>
       </div>
     </div>`;
@@ -4777,89 +4776,32 @@ function openForgotModal(){
 }
 async function forgotRequestCode(){
   if(__forgotBusy) return;
-  const email = document.getElementById('forgotEmail').value.trim();
+  const loginVal = document.getElementById('forgotEmail').value.trim();
   const el = document.getElementById('forgotError');
-  if(!email){ el.style.display='block'; el.textContent='أدخل البريد الإلكتروني'; return; }
+  if(!loginVal){ el.style.display='block'; el.textContent='أدخل اسم المستخدم أو البريد الإلكتروني'; return; }
+  el.style.display='none';
   __forgotBusy = true;
   try{
-    const r = await __api('POST', 'forgot-password', { email });
+    const r = await __api('POST', 'forgot-password', { login: loginVal });
     if(r.status === 200 && r.j && r.j.ok){
-      __forgotEmail = email;
-      if(r.j.code){
-        document.getElementById('forgotBody').innerHTML = `
-          <div class="card" style="margin:0 0 10px;border-color:#e0f2fe;background:#f0f9ff;color:#075985">
-            <p style="margin:0;font-size:13px">رمز الاستعادة سيُطبَّق على الحساب: <b>${escapeHtml((r.j.names && r.j.names[0]) || email)}</b> — تأكد أنه الحساب الصحيح</p>
-          </div>
-          <p class="muted" style="margin:0 0 10px">انسخ الرمز الظاهر أدناه، ثم أدخله مع كلمة المرور الجديدة. الرمز صالح 10 دقائق.</p>
-          <div class="dl-item" style="padding:10px;text-align:center">
-            <div style="font-size:11px;color:#6b7280">رمز الاستعادة</div>
-            <div style="font-size:30px;font-weight:800;direction:ltr;color:#1f2937">${r.j.code.split('').join('&nbsp;')}</div>
-          </div>
-          <div id="forgotError" class="error-box" style="display:none"></div>
-          <label>رمز الاستعادة</label>
-          <input id="forgotCode" class="input" type="text" maxlength="6" inputmode="numeric" style="direction:ltr;text-align:center" />
-          <label>كلمة المرور الجديدة (8 أحرف على الأقل)</label>
-          <input id="forgotPw" class="input" type="password" minlength="8" placeholder="••••••••" />
-          <label>تأكيد كلمة المرور الجديدة</label>
-          <input id="forgotPw2" class="input" type="password" minlength="8" placeholder="••••••••" />
-          <button class="btn-primary full" style="margin-top:14px" onclick="forgotReset()">تغيير كلمة المرور</button>
-          <p style="margin:10px 0 0;text-align:center"><button class="btn-secondary" style="padding:6px 12px;font-size:12px" onclick="closeDetails()">← العودة للصفحة الرئيسية</button></p>`;
-      } else {
-        document.getElementById('forgotBody').innerHTML = `
-          <div class="card" style="margin:0;border-color:#bbf7d0;background:#f0fdf4;color:#166534">
-            <p style="margin:0 0 4px;font-weight:700">✓ تم إرسال رمز الاستعادة</p>
-            <p class="muted" style="margin:0">رمز الاستعادة سيُطبَّق على الحساب: <b>${escapeHtml((r.j.names && r.j.names[0]) || email)}</b>. أرسلنا رمزًا من 6 أرقام إلى <b dir="ltr">${escapeHtml(email)}</b>. الرمز صالح 10 دقائق. تحقق من صندوق الوارد (وجرّب البريد غير المرغوب إن لم يجده).</p>
-          </div>
-          <div id="forgotError" class="error-box" style="display:none"></div>
-          <div style="margin-top:14px"></div>
-          <label>رمز الاستعادة</label>
-          <input id="forgotCode" class="input" type="text" maxlength="6" inputmode="numeric" style="direction:ltr;text-align:center" />
-          <label>كلمة المرور الجديدة (8 أحرف على الأقل)</label>
-          <input id="forgotPw" class="input" type="password" minlength="8" placeholder="••••••••" />
-          <label>تأكيد كلمة المرور الجديدة</label>
-          <input id="forgotPw2" class="input" type="password" minlength="8" placeholder="••••••••" />
-          <button class="btn-primary full" style="margin-top:14px" onclick="forgotReset()">تغيير كلمة المرور</button>
-          <p style="margin:10px 0 0;text-align:center"><button class="btn-secondary" style="padding:6px 12px;font-size:12px" onclick="closeDetails()">← العودة للصفحة الرئيسية</button></p>`;
-      }
+      document.getElementById('forgotBody').innerHTML = `
+        <div class="card" style="margin:0;border-color:#bbf7d0;background:#f0fdf4;color:#166534">
+          <p style="margin:0 0 6px;font-weight:700">✓ تم استلام الطلب</p>
+          <p class="muted" style="margin:0;line-height:1.7">إذا كان الحساب مسجلاً ولديه بريد إلكتروني موثق، فقد تم إرسال رابط استعادة كلمة المرور إليه. الرابط صالح لمدة <b>10 دقائق</b> ويُستخدم <b>مرة واحدة فقط</b>.</p>
+        </div>
+        <p style="margin:14px 0 0;text-align:center"><button class="btn-secondary" style="padding:8px 14px;font-size:13px" onclick="closeDetails()">← العودة للصفحة الرئيسية</button></p>`;
       return;
     }
     el.style.display='block';
-    if(r.j && r.j.error === 'not_found') el.textContent='لا يوجد حساب نشط بهذا الاسم أو البريد';
-    else if(r.j && r.j.error === 'rate_limited') el.textContent='طلبات كثيرة — أعد المحاولة بعد 15 دقيقة';
-    else el.textContent='تعذر طلب الرمز — أعد المحاولة';
-  }finally{
-    __forgotBusy = false;
-  }
-}
-async function forgotReset(){
-  if(__forgotBusy) return;
-  const code = document.getElementById('forgotCode').value.trim();
-  const pw1 = document.getElementById('forgotPw').value;
-  const pw2 = document.getElementById('forgotPw2').value;
-  const el = document.getElementById('forgotError');
-  if(!code){ el.style.display='block'; el.textContent='أدخل رمز الاستعادة'; return; }
-  if(pw1.length < 8){ el.style.display='block'; el.textContent='كلمة المرور 8 أحرف على الأقل'; return; }
-  if(pw1 !== pw2){ el.style.display='block'; el.textContent='كلمتا المرور غير متطابقتين'; return; }
-  __forgotBusy = true;
-  try{
-    const r = await __api('POST', 'recover-password', { email: __forgotEmail, code, newPassword: pw1 });
-    if(r.status === 200 && r.j && r.j.ok){
-      closeDetails();
-      const card = document.querySelector('.login-card');
-      const msg = document.createElement('div');
-      msg.className = 'card';
-      msg.style.cssText = 'margin-top:14px;border-color:#bbf7d0;background:#f0fdf4;color:#166534';
-      msg.textContent = 'تم تغيير كلمة المرور بنجاح — سجّل الدخول الآن باسم المستخدم وكلمة المرور الجديدة.';
-      if(card && card.parentElement) card.parentElement.insertBefore(msg, card.nextSibling);
-      return;
+    if(r.j && (r.j.error === 'no_verified_email' || r.j.needsAdmin)){
+      el.textContent='لا يوجد بريد إلكتروني موثق مرتبط بهذا الحساب — يرجى مراجعة إدارة المدرسة لاستكمال التحقق وتحديث البريد الإلكتروني.';
+    } else if(r.j && r.j.error === 'rate_limited'){
+      el.textContent='طلبات متكررة — يرجى الانتظار والمحاولة بعد قليل.';
+    } else if(r.j && r.j.error === 'mail_unavailable'){
+      el.textContent='خدمة البريد الإلكتروني غير متاحة حالياً — يرجى مراجعة إدارة المدرسة.';
+    } else {
+      el.textContent='تعذر تنفيذ الطلب — أعد المحاولة لاحقاً.';
     }
-    el.style.display='block';
-    const e = r.j && r.j.error;
-    if(e === 'bad_code') el.textContent='رمز الاستعادة غير صحيح';
-    else if(e === 'code_expired') el.textContent='انتهت صلاحية الرمز — اطلب رمزًا جديدًا';
-    else if(e === 'weak_password') el.textContent='كلمة المرور ضعيفة — 8 أحرف على الأقل مع أرقام أو رموز';
-    else if(e === 'rate_limited') el.textContent='محاولات كثيرة — أعد المحاولة بعد 15 دقيقة';
-    else el.textContent='تعذر تغيير كلمة المرور — أعد المحاولة';
   }finally{
     __forgotBusy = false;
   }
@@ -4910,6 +4852,11 @@ async function saveFirstLogin(){
         __sessionUser = r.j.user;
         __mirrorSet(r.j.user);
         await __refreshSchool(r.j.user.school);
+        if(r.j.verificationSent){
+          alert('تم إرسال رابط تأكيد البريد الإلكتروني إلى ' + r.j.pendingEmail + ' — يرجى فتح الرابط لاعتماده.');
+        } else if(r.j.mailError){
+          alert('تم تفعيل الحساب، لكن تعذر إرسال رسالة تأكيد البريد حالياً — يمكنك إعادة إرسالها من صفحة حسابي.');
+        }
         location.hash = '#/';
         renderApp();
         return;
@@ -4939,9 +4886,32 @@ async function saveFirstLogin(){
   }
 }
 /* ============ صفحة الحساب ============ */
+function renderEmailStatusBadge(user){
+  if(!user) return '';
+  const emailStr = String(user.email || '').trim();
+  const hasEmail = !!emailStr;
+  const isFake = hasEmail && /@(nibras|school|local|example|test)(\.|$)/i.test(emailStr);
+  const verified = !!user.emailVerified && !isFake;
+  const pending = user.pendingEmail ? String(user.pendingEmail).trim() : '';
+  let html = '';
+  if(hasEmail && verified){
+    html += `<div style="font-size:12px;color:#15803d;margin:4px 0 8px">✅ البريد موثّق ومعتمد لاستعادة كلمة المرور: <b dir="ltr">${escapeHtml(emailStr)}</b></div>`;
+  } else if(isFake){
+    html += `<div style="font-size:12px;color:#b45309;margin:4px 0 8px">⚠️ البريد الحالي افتراضي (<span dir="ltr">${escapeHtml(emailStr)}</span>) — استبدله ببريدك الحقيقي وأكّده</div>`;
+  } else if(hasEmail && !verified){
+    html += `<div style="font-size:12px;color:#b45309;margin:4px 0 8px">⚠️ البريد المسجل غير موثّق بعد — أعد إرسال رابط التحقق لاعتماده أو راجع الإدارة</div>`;
+  } else {
+    html += `<div style="font-size:12px;color:#dc2626;margin:4px 0 8px">⚠️ لا يوجد بريد إلكتروني موثّق — أضف بريدك وأكّد ملكيته، أو راجع إدارة المدرسة</div>`;
+  }
+  if(pending){
+    html += `<div style="font-size:12px;color:#1d4ed8;margin:0 0 8px">⏳ بانتظار تأكيد البريد الجديد: <b dir="ltr">${escapeHtml(pending)}</b> (افتح رابط التأكيد المرسل إليه)</div>`;
+  }
+  return html;
+}
 function renderAccount(){
   const user = currentUser();
   if(!user) return '';
+  const emailBadge = renderEmailStatusBadge(user);
   if(user.role === 'STUDENT') return `
   <div class="header-row"><h1 class="page-title">حسابي</h1></div>
   <div class="card" style="max-width:480px">
@@ -4957,6 +4927,12 @@ function renderAccount(){
     <input class="input" value="${escapeHtml(user.name)}" disabled />
     <label>اسم المستخدم للدخول (ثابت)</label>
     <input class="input" style="direction:ltr" value="${escapeHtml(user.username || '')}" disabled />
+    <label>تعديل البريد الإلكتروني (لاستعادة كلمة المرور)</label>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="accWa" class="input" type="email" style="direction:ltr;flex:1" value="${escapeHtml(user.pendingEmail || user.email || '')}" placeholder="student@example.com" />
+      <button type="button" class="btn-secondary" style="white-space:nowrap" onclick="saveAccountEmail()">📧 تعديل البريد</button>
+    </div>
+    ${emailBadge}
     <label>كلمة المرور الجديدة (اختياري — اتركه فارغًا للإبقاء على الحالية، 8 أحرف على الأقل)</label>
     <input id="accSec1" class="input" type="password" placeholder="••••••••" minlength="8" />
     <label>تأكيد كلمة المرور الجديدة</label>
@@ -4971,8 +4947,12 @@ function renderAccount(){
     <input class="input" value="${escapeHtml(displayName(user))}" disabled />
     <label>اسم المستخدم للدخول (ثابت — لا يمكن تغييره)</label>
     <input class="input" style="direction:ltr" value="${escapeHtml(user.username || '')}" disabled />
-    <label>البريد الإلكتروني</label>
-    <input id="accWa" class="input" style="direction:ltr" value="${escapeHtml(user.email || '')}" placeholder="teacher@school.edu" />
+    <label>تعديل البريد الإلكتروني (لاستعادة كلمة المرور)</label>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="accWa" class="input" type="email" style="direction:ltr;flex:1" value="${escapeHtml(user.pendingEmail || user.email || '')}" placeholder="teacher@example.com" />
+      <button type="button" class="btn-secondary" style="white-space:nowrap" onclick="saveAccountEmail()">📧 تعديل البريد</button>
+    </div>
+    ${emailBadge}
     <label>كلمة المرور الجديدة (اختياري — اتركه فارغًا للإبقاء على الحالية، 8 أحرف على الأقل)</label>
     <input id="accSec1" class="input" type="password" placeholder="••••••••" minlength="8" />
     <label>تأكيد كلمة المرور الجديدة</label>
@@ -5025,30 +5005,83 @@ async function saveAccountPhone(){
   } finally { __accPhoneBusy = false; }
 }
 let __accBusy = false;
+async function saveAccountEmail(){
+  if(__accBusy) return;
+  const user = currentUser();
+  if(!user) return;
+  const waEl = document.getElementById('accWa');
+  const wa = waEl ? waEl.value.trim().toLowerCase() : '';
+  const el = document.getElementById('accMsg');
+  if(!wa || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(wa) || /@(nibras|school|local|example|test)(\.|$)/i.test(wa)){
+    el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
+    el.textContent='أدخل بريداً إلكترونياً حقيقياً وصحيحاً (مثال: name@gmail.com)';
+    return;
+  }
+  __accBusy = true;
+  try{
+    if(__serverEnabled()){
+      const r = await __api('POST', 'request-email-verification', { email: wa });
+      if(r.status === 200 && r.j && r.j.ok){
+        if(r.j.user){ __sessionUser = r.j.user; __mirrorSet(r.j.user); }
+        renderApp();
+        alert('تم إرسال رابط التحقق إلى ' + r.j.pendingEmail + ' — لن يُعتمد البريد الجديد إلا بعد الضغط على رابط التحقق.');
+      } else {
+        el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
+        el.textContent = (r.j && r.j.error === 'email_in_use') ? 'هذا البريد الإلكتروني مستخدم لحساب آخر — استخدم بريداً خاصاً بك'
+          : (r.j && r.j.error === 'rate_limited') ? 'طلبات كثيرة — أعد المحاولة بعد قليل'
+          : (r.j && r.j.error === 'mail_unavailable') ? 'تعذر إرسال رسالة التحقق حالياً — راجع إدارة المدرسة'
+          : 'تعذر إرسال رابط التحقق — تأكد من صحة البريد وأعد المحاولة';
+      }
+    }
+  }finally{
+    __accBusy = false;
+  }
+}
 async function saveAccount(){
   if(__accBusy) return;
   const user = currentUser();
   if(!user) return;
-  const wa = document.getElementById('accWa').value.trim();
+  const waEl = document.getElementById('accWa');
+  const wa = waEl ? waEl.value.trim().toLowerCase() : '';
   const s1 = document.getElementById('accSec1').value;
   const s2 = document.getElementById('accSec2').value;
   const el = document.getElementById('accMsg');
-  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(wa)){ el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626'; el.textContent='أدخل بريدًا إلكترونيًا صحيحًا مثل teacher@school.edu'; return; }
+  if(wa && (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(wa) || /@(nibras|school|local|example|test)(\.|$)/i.test(wa))){
+    el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
+    el.textContent='أدخل بريداً إلكترونياً حقيقياً وصحيحاً (مثال: name@gmail.com)';
+    return;
+  }
+  if(!wa && !s1){
+    el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
+    el.textContent='أدخل البريد الإلكتروني أو كلمة المرور الجديدة للحفظ';
+    return;
+  }
   if(s1 && s1.length < 8){ el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626'; el.textContent='كلمة المرور يجب أن تكون 8 أحرف على الأقل'; return; }
   if(s1 && s1 !== s2){ el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626'; el.textContent='كلمتا المرور غير متطابقتين'; return; }
   __accBusy = true;
   try{
     if(__serverEnabled()){
-      const body = { email: wa };
+      const body = {};
+      if(wa) body.email = wa;
       if(s1) body.newPassword = s1;
       const r = await __api('POST', 'update-profile', body);
       if(r.status === 200 && r.j && r.j.user){
         __sessionUser = r.j.user;
         __mirrorSet(r.j.user);
         renderApp();
-        alert('تم حفظ التغييرات بنجاح');
+        if(r.j.verificationSent){
+          alert('تم إرسال رابط تأكيد ملكية البريد إلى ' + r.j.pendingEmail + ' — يرجى فتح الرابط لاعتماده في استعادة كلمة المرور.');
+        } else if(r.j.mailError){
+          alert('تعذر إرسال رابط التحقق عبر البريد حالياً — يمكنك مراجعة إدارة المدرسة لتحديث وتوثيق البريد.');
+        } else {
+          alert('تم حفظ التغييرات بنجاح');
+        }
       } else {
-        el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626'; el.textContent='تعذر حفظ التغييرات — أعد المحاولة';
+        el.style.display='block'; el.style.background='#fef2f2'; el.style.color='#dc2626';
+        el.textContent = (r.j && r.j.error === 'email_in_use') ? 'هذا البريد الإلكتروني مستخدم لحساب آخر — استخدم بريداً خاصاً بك'
+          : (r.j && r.j.error === 'rate_limited') ? 'طلبات كثيرة — أعد المحاولة بعد قليل'
+          : (r.j && r.j.error === 'bad_email') ? 'البريد الإلكتروني غير صالح أو نطاق غير مقبول'
+          : 'تعذر حفظ التغييرات — أعد المحاولة';
       }
       return;
     }
@@ -12122,7 +12155,7 @@ function renderStudentBody(students){
       ${isTeacher ? `<td style="font-size:12px;text-align:center"><span style="font-weight:700;color:${doneCount===totalAss&&totalAss>0?'#16a34a':doneCount>=totalAss*0.5?'#d97706':'#dc2626'}">${doneCount}/${totalAss}</span></td>` : ''}
       <td style="font-size:12px">${hasAccount ? '<span style="color:var(--green)">✓ ' + escapeHtml(su.username) + '</span>' : '<span style="color:#9ca3af">—</span>'}</td>
       <td>
-        ${isAdmin ? (hasAccount ? `<button class="btn-secondary" style="padding:2px 8px;font-size:11px" onclick="resetStudentPassword('${s.id}','${escapeHtml(s.fullName)}')">🔄 إعادة تعيين</button>` : `<button class="btn-secondary" style="padding:2px 8px;font-size:11px" onclick="setStudentCreds('${s.id}','${escapeHtml(s.fullName)}')">🔑 تعيين</button>`) : ''}
+        ${isAdmin ? (hasAccount ? `<button class="btn-secondary" style="padding:2px 8px;font-size:11px" onclick="resetStudentPassword('${s.id}','${escapeHtml(s.fullName)}')">🔄 إعادة تعيين</button> <button class="btn-secondary" style="padding:2px 8px;font-size:11px" onclick="editUserEmail('${s.id}','${escapeHtml(s.fullName)}','${escapeHtml(su.email || s.email || '')}')" title="${su.email ? escapeHtml(su.email) : 'إضافة بريد إلكتروني'}">📧 ${su.email ? (su.emailVerified ? 'موثّق' : 'بريد') : 'إضافة بريد'}</button>` : `<button class="btn-secondary" style="padding:2px 8px;font-size:11px" onclick="setStudentCreds('${s.id}','${escapeHtml(s.fullName)}')">🔑 تعيين</button>`) : ''}
       </td>
       <td>
         ${isAdmin ? `<button class="del-btn" onclick="deleteStudent('${s.id}')">🗑 حذف</button>` : ''}
@@ -12147,6 +12180,7 @@ function renderStudents(){
       ${(canManage || canEditGuardianPhone(user)) ? `<button class="btn-secondary" onclick="downloadStudentTemplate()">⬇ تنزيل القالب</button>
       <label class="btn-secondary file-btn">📥 استيراد Excel<input type="file" accept=".xlsx,.xls" style="display:none" onchange="importStudents(event)"/></label>` : ''}
       ${canManage ? `<button class="btn-primary" onclick="toggleEl('studentForm')">+ إضافة طالب</button>` : (canAddStu ? `<button class="btn-primary" onclick="toggleEl('studentForm')">+ إضافة طالبة</button>` : '')}
+      ${isAdmin ? `<button class="btn-secondary" onclick="openAdminEmailManager()">📧 إدارة البريد الإلكتروني</button>` : ''}
       ${isAdmin ? `<button class="btn-secondary" onclick="exportAccountsExcel()">📥 تصدير الحسابات</button>` : ''}
       ${isAdmin ? `<button class="btn-secondary danger" onclick="deleteAllStudents()">🗑 حذف الكل</button>` : ''}
     </div>
@@ -14310,10 +14344,10 @@ function renderUsers(){
     const counter = (u.role === 'TEACHER' ? lessonCard(u, d, { key: 'u:' + u.id }) : '');
     const authCell = u.role === 'TEACHER'
       ? `<div style="font-size:12px;line-height:1.7">
-          ${u.email ? `<span style="display:block;direction:ltr">📧 ${escapeHtml(u.email)}</span>` : '<span style="display:block;color:#9ca3af">📧 لا يوجد بريد</span>'}
+          ${u.email ? `<span style="display:block;direction:ltr">📧 ${escapeHtml(u.email)} ${u.emailVerified ? '<span style="color:#047857">(موثّق)</span>' : '<span style="color:#b45309">(غير موثّق)</span>'}</span>` : '<span style="display:block;color:#dc2626">📧 لا يوجد بريد</span>'}
           <span style="display:block;color:#047857">✅ مفعّل</span>
         </div>` : '—';
-    const actions = `${isSelf || !isAdmin ? '' : `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="showTeacherCreds('${u.id}','${escapeHtml(u.name)}','${escapeHtml(u.username||'')}')" title="عرض بيانات الدخول">🔑 بيانات الدخول</button>`}${isSelf || !isAdmin ? '' : (u.role==='TEACHER' ? `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="resetTeacherSecret('${u.id}')">🔄 إعادة تعيين</button>` : '')}${isSelf || !isAdmin ? '' : `<button class="del-btn" onclick="deleteUser('${u.id}')">🗑 حذف</button>`}`;
+    const actions = `${isSelf || !isAdmin ? '' : `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="showTeacherCreds('${u.id}','${escapeHtml(u.name)}','${escapeHtml(u.username||'')}')" title="عرض بيانات الدخول">🔑 بيانات الدخول</button>`}${isAdmin ? `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="editUserEmail('${u.id}','${escapeHtml(u.name)}','${escapeHtml(u.email||'')}')" title="تعديل البريد الإلكتروني">📧 البريد</button>` : ''}${isSelf || !isAdmin ? '' : (u.role==='TEACHER' ? `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="resetTeacherSecret('${u.id}')">🔄 إعادة تعيين</button>` : '')}${isSelf || !isAdmin ? '' : `<button class="del-btn" onclick="deleteUser('${u.id}')">🗑 حذف</button>`}`;
     return `<div class="tcard">
       <div class="tcard-head">
         <div class="tcard-name">${nameCell}</div>
@@ -14376,13 +14410,14 @@ function renderAdmins(){
     <td>${roleLabel(u.role)}</td>
     <td>${authCell}</td>
     <td>${schoolTxt}</td>
-    <td>${isSelf || !isAdmin ? '' : `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="showTeacherCreds('${u.id}','${escapeHtml(u.name)}','${escapeHtml(u.username||'')}')" title="عرض بيانات الدخول">🔑 بيانات الدخول</button> <button class="del-btn" onclick="deleteUser('${u.id}')">🗑 حذف</button>`}</td>
+    <td>${isSelf || !isAdmin ? '' : `<button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="showTeacherCreds('${u.id}','${escapeHtml(u.name)}','${escapeHtml(u.username||'')}')" title="عرض بيانات الدخول">🔑 بيانات الدخول</button> <button class="btn-secondary" style="padding:4px 8px;font-size:12px" onclick="editUserEmail('${u.id}','${escapeHtml(u.name)}','${escapeHtml(u.email||'')}')" title="تعديل البريد الإلكتروني">📧 البريد</button> <button class="del-btn" onclick="deleteUser('${u.id}')">🗑 حذف</button>`}</td>
   </tr>`;
   }).join('');
 
   return `
   <div class="header-row"><h1 class="page-title">الإداريون</h1>
     <div class="btn-group">
+      ${isAdmin ? `<button class="btn-secondary" onclick="openAdminEmailManager()">📧 إدارة البريد الإلكتروني</button>` : ''}
       ${isAdmin ? `<button class="btn-secondary" onclick="exportAccountsExcel()">📥 تصدير الحسابات</button>` : ''}
       <button class="btn-primary" onclick="toggleEl('userForm')">+ إضافة إداري</button>
     </div>
@@ -14400,6 +14435,132 @@ function renderAdmins(){
     <tbody>${rows}</tbody></table>
   </div>`;
 }
+function editUserEmail(userId, userName, currentEmail, onDone){
+  const cur = currentUser();
+  if(!cur || (cur.role !== 'ADMIN' && cur.role !== 'AGENT')){ alert('غير مصرح'); return; }
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-box" style="max-width:440px">
+      <div class="modal-head"><h3>إدارة البريد الإلكتروني</h3><button class="modal-close" onclick="closeDetails()">✕</button></div>
+      <div style="padding:4px 0">
+        <p style="margin:0 0 10px;font-size:14px">الحساب: <b>${escapeHtml(userName || '')}</b></p>
+        <div id="admEmailErr" class="error-box" style="display:none"></div>
+        <label>البريد الإلكتروني الجديد (اتركه فارغاً لإزالة البريد)</label>
+        <input id="admEmailInput" class="input" type="email" style="direction:ltr;text-align:left" value="${escapeHtml(currentEmail || '')}" placeholder="user@example.com" />
+        <p class="muted" style="font-size:12px;margin:8px 0 0">سيتم إرسال رابط تحقق إلى البريد الجديد، ولن يُعتمد إلا بعد تأكيده من صاحب الحساب.</p>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+          <button class="btn-secondary" onclick="closeDetails()">إلغاء</button>
+          <button class="btn-primary" id="admEmailSaveBtn">📧 حفظ وإرسال رابط التحقق</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const inp = document.getElementById('admEmailInput');
+  if(inp) inp.focus();
+  document.getElementById('admEmailSaveBtn').onclick = async function(){
+    const email = (document.getElementById('admEmailInput').value || '').trim().toLowerCase();
+    const errEl = document.getElementById('admEmailErr');
+    if(email && (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || /@(nibras|school|local|example|test)(\.|$)/i.test(email))){
+      errEl.style.display='block';
+      errEl.textContent='أدخل بريداً إلكترونياً حقيقياً وصحيحاً (مثال: user@gmail.com)';
+      return;
+    }
+    const r = await __api('POST', 'admin/update-email', { userId, email });
+    if(r.status === 200 && r.j && r.j.ok){
+      closeDetails();
+      await __refreshSchool(getActiveSchool());
+      renderApp();
+      if(r.j.verificationSent){
+        alert('تم إرسال رابط التحقق إلى ' + r.j.pendingEmail + ' — سيُعتمد البريد فور تأكيده.');
+      }
+      if(typeof onDone === 'function') onDone();
+    } else {
+      errEl.style.display='block';
+      errEl.textContent = (r.j && r.j.error === 'email_in_use') ? 'هذا البريد الإلكتروني مستخدم لحساب آخر'
+        : (r.j && r.j.error === 'invalid_email') ? 'البريد الإلكتروني غير صالح'
+        : (r.j && r.j.error === 'mail_unavailable') ? 'تعذر إرسال رسالة التحقق — تحقق من إعدادات البريد'
+        : (r.j && r.j.error === 'forbidden') ? 'غير مصرح لك بتعديل هذا الحساب'
+        : 'تعذر حفظ البريد الإلكتروني';
+    }
+  };
+}
+
+async function openAdminEmailManager(){
+  const cur = currentUser();
+  if(!cur || (cur.role !== 'ADMIN' && cur.role !== 'AGENT')){ alert('غير مصرح'); return; }
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-box" style="max-width:780px;width:95%">
+      <div class="modal-head"><h3>📧 إدارة البريد الإلكتروني للحسابات</h3><button class="modal-close" onclick="closeDetails()">✕</button></div>
+      <div id="admEmailMgrBody" style="max-height:70vh;overflow:auto">جارٍ تحميل الحسابات…</div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const r = await __api('GET', 'admin/email-status');
+  const body = document.getElementById('admEmailMgrBody');
+  if(!body) return;
+  if(r.status !== 200 || !r.j || !r.j.ok){
+    body.innerHTML = '<div class="error-box">تعذر تحميل قائمة الحسابات</div>';
+    return;
+  }
+  const allUsers = r.j.users || [];
+  let roleFilter = 'ALL';
+  let onlyUnverified = false;
+  let q = '';
+
+  function draw(){
+    const filtered = allUsers.filter(u => {
+      if(roleFilter !== 'ALL'){
+        if(roleFilter === 'STAFF' && ['STUDENT','TEACHER'].includes(u.role)) return false;
+        if(roleFilter !== 'STAFF' && u.role !== roleFilter) return false;
+      }
+      if(onlyUnverified && u.email && u.emailVerified) return false;
+      if(q){
+        const hay = ((u.name||'') + ' ' + (u.username||'') + ' ' + (u.email||'')).toLowerCase();
+        if(!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const verifiedCount = allUsers.filter(u => u.email && u.emailVerified).length;
+    const missingCount = allUsers.length - verifiedCount;
+    body.innerHTML = `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+        <span class="badge" style="background:#dcfce7;color:#166534;padding:4px 10px;border-radius:999px;font-size:12px">✅ موثّق: ${verifiedCount}</span>
+        <span class="badge" style="background:#fee2e2;color:#991b1b;padding:4px 10px;border-radius:999px;font-size:12px">⚠️ بدون بريد موثّق (يُحال للإدارة): ${missingCount}</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <input id="admEmSearch" class="input" style="flex:1;min-width:180px" placeholder="بحث بالاسم أو اسم المستخدم أو البريد…" value="${escapeHtml(q)}" />
+        <select id="admEmRole" class="input" style="width:auto">
+          <option value="ALL" ${roleFilter==='ALL'?'selected':''}>جميع الحسابات</option>
+          <option value="STUDENT" ${roleFilter==='STUDENT'?'selected':''}>الطالبات</option>
+          <option value="TEACHER" ${roleFilter==='TEACHER'?'selected':''}>المعلمات</option>
+          <option value="STAFF" ${roleFilter==='STAFF'?'selected':''}>الإدارة والوكيلات</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+          <input id="admEmUnver" type="checkbox" ${onlyUnverified?'checked':''} /> بدون بريد موثّق فقط
+        </label>
+      </div>
+      <table class="data-table" style="font-size:13px">
+        <thead><tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>البريد الإلكتروني</th><th>الحالة</th><th></th></tr></thead>
+        <tbody>
+          ${filtered.map(u => `<tr>
+            <td>${escapeHtml(u.name||'')}</td>
+            <td style="direction:ltr">${escapeHtml(u.username||'')}</td>
+            <td>${roleLabel(u.role)}</td>
+            <td style="direction:ltr">${u.email ? escapeHtml(u.email) : '<span style="color:#9ca3af">—</span>'}</td>
+            <td>${u.email && u.emailVerified ? '<span style="color:#15803d;font-weight:700">✅ موثّق</span>' : (u.pendingEmail ? '<span style="color:#1d4ed8">⏳ بانتظار التأكيد</span>' : '<span style="color:#dc2626">⚠️ غير موثّق</span>')}</td>
+            <td><button class="btn-secondary" style="padding:3px 8px;font-size:12px" onclick="closeDetails();editUserEmail('${u.id}','${escapeHtml(u.name||'')}','${escapeHtml(u.email||'')}',openAdminEmailManager)">✏️ تعديل</button></td>
+          </tr>`).join('') || '<tr><td colspan="6" style="text-align:center;color:#64748b">لا توجد نتائج مطابقة</td></tr>'}
+        </tbody>
+      </table>`;
+    document.getElementById('admEmSearch').oninput = function(e){ q = e.target.value.trim().toLowerCase(); draw(); };
+    document.getElementById('admEmRole').onchange = function(e){ roleFilter = e.target.value; draw(); };
+    document.getElementById('admEmUnver').onchange = function(e){ onlyUnverified = !!e.target.checked; draw(); };
+  }
+  draw();
+}
+
 let __userBusy = false;
 // تصحيح/تعديل اسم مستخدم إداري: يُرسل النسخة الكاملة من الخادم مع الاسم الجديد عبر PUT
 // (لا تعديل مباشر على Postgres — يمر عبر API فيُراجع كل الحمايات ويُحدَّث جدول الحسابات والذاكرة).

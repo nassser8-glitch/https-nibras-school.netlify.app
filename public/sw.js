@@ -1,5 +1,5 @@
 ﻿/* نبراس — Service Worker للتثبيت والعمل دون اتصال */
-const CACHE_NAME = 'nibras-v211';
+const CACHE_NAME = 'nibras-v212';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -42,6 +42,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   if (url.origin !== location.origin) return;
   if (url.pathname.indexOf('/api/') === 0) return;
+  if (url.pathname.indexOf('/reset-password') === 0 || url.pathname.indexOf('/verify-email') === 0) return;
   if (url.pathname.indexOf('xlsx.full.min.js') >= 0) return;
 
   const isDocument = req.mode === 'navigate' || req.headers.get('accept').indexOf('text/html') === 0;
