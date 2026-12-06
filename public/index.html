@@ -4086,7 +4086,8 @@ function __setNavDate(iso){
     if (td) timetableDay = td.key;
   }
   if (typeof reportState !== 'undefined' && reportState) {
-    reportState.from = iso; reportState.to = iso; reportState.rows = null;
+    reportState.from = iso; reportState.to = iso;
+    reportState.rows = (typeof computeReportRows === 'function' && (location.hash || '').indexOf('#/reports') === 0) ? computeReportRows() : null;
   }
   if (typeof renderApp === 'function') renderApp();
 }
@@ -9832,7 +9833,7 @@ function showTodayAttendance(){
   const d = loadDB();
   const students = getVisibleStudents();
   const visibleIds = new Set(students.map(s => s.id));
-  const today = todayStr();
+  const today = canNavigateDate() ? __navDate : todayStr();
   const recsInit = d.attendance.filter(a => a.date === today && visibleIds.has(a.studentId));
   const uniq = new Map();
   recsInit.forEach(a => uniq.set(a.studentId, __attWinner(uniq.get(a.studentId), a)));
@@ -10395,7 +10396,7 @@ function showAttendanceList(status){
   const d = loadDB();
   const students = getVisibleStudents();
   const visibleIds = new Set(students.map(s => s.id));
-  const today = todayStr();
+  const today = canNavigateDate() ? __navDate : todayStr();
   const recsInit = d.attendance.filter(a => a.date === today && __attEffStatus(a) === status && visibleIds.has(a.studentId));
   const isAbsent = status === 'ABSENT';
   const absTypeLabel = t => t === 'EXCUSED' ? 'مستأذن' : (t === 'ESCAPE' ? 'هارب من الحصة' : 'غائب');
@@ -10434,7 +10435,7 @@ function showAttendanceList(status){
 }
 function showTeacherAbsenceList(){
   const d = loadDB();
-  const todayKey = localDateKey(new Date());
+  const todayKey = canNavigateDate() ? __navDate : localDateKey(new Date());
   const teachers = d.users.filter(u => ((u.role === 'TEACHER') || isAdminRole(u.role)) && u.active);
   const absent = teachers.filter(t => (t.absences||[]).includes(todayKey));
   const rows = absent.length === 0 ? `<tr><td colspan="4" style="text-align:center;padding:20px;color:#9ca3af">لا يوجد غائبون اليوم ✅</td></tr>` :
@@ -10462,7 +10463,7 @@ function showTeacherAbsenceList(){
 }
 function showTeacherLateList(){
   const d = loadDB();
-  const todayKey = localDateKey(new Date());
+  const todayKey = canNavigateDate() ? __navDate : localDateKey(new Date());
   const teachers = d.users.filter(u => ((u.role === 'TEACHER') || isAdminRole(u.role)) && u.active);
   const late = teachers.filter(t => (t.markedLate||[]).includes(todayKey));
   const rows = late.length === 0 ? `<tr><td colspan="4" style="text-align:center;padding:20px;color:#9ca3af">لا يوجد متأخرون اليوم ✅</td></tr>` :
@@ -19062,6 +19063,12 @@ function renderReports(){
   const types = reportTypes.filter(t => !t.adminOnly || repAllowedAdmin(t));
   if(types.length && !types.some(t => t.value === reportState.type)) reportState.type = types[0].value;
   const isEng = reportState.type === 'teacher_engagement' || reportState.type === 'teacher_logins' || reportState.type === 'points_detail' || reportState.type === 'sync_log';
+  if(!isEng && canNavigateDate(user) && !reportState.from && !reportState.to && typeof __navDate === 'string' && __navDate){
+    reportState.from = __navDate; reportState.to = __navDate;
+  }
+  if((reportState.type === 'absence' || reportState.type === 'late') && reportState.rows === null && reportState.from && typeof computeReportRows === 'function'){
+    reportState.rows = computeReportRows();
+  }
   const periodOptions = [
     { value:'day', label:'اليوم' }, { value:'week', label:'هذا الأسبوع' }, { value:'month', label:'هذا الشهر' },
     { value:'term', label:'هذا الفصل' }, { value:'year', label:'منذ بداية العام' },
@@ -20315,7 +20322,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=211', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=212', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
