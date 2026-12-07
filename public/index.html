@@ -3184,9 +3184,29 @@ async function __syncPull(school){
     return;
   }
   try{
-    const resid = await fetch(SYNC_API + school);
-    if(resid.status === 401){ __handleAuthError(resid); return; }
-    if(!resid.ok) return;
+    let resid = null;
+    let lastPullErr = '';
+    for(let pullTry = 0; pullTry < 3; pullTry++){
+      try{
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 25000) : null;
+        try{
+          resid = await fetch(SYNC_API + school, { signal: ctrl ? ctrl.signal : undefined });
+        } finally {
+          if(tid) clearTimeout(tid);
+        }
+        if(resid.status === 401){ __handleAuthError(resid); return { ok:false, err:'401' }; }
+        if(resid.ok) break;
+        lastPullErr = 'http_' + resid.status;
+      }catch(fe){
+        lastPullErr = (fe && fe.name === 'AbortError') ? 'timeout' : ((fe && fe.message) || 'network');
+      }
+      if(pullTry < 2) await new Promise(r => setTimeout(r, 600 * (pullTry + 1)));
+    }
+    if(!resid || !resid.ok){
+      try{ __syncLogAdd({ ev:'pull-fail', school, err:lastPullErr || 'unknown' }); }catch(_){}
+      return { ok:false, err:lastPullErr || 'unknown' };
+    }
     const j = await resid.json();
     if(!j || !j.data || !j.ts) return;
     const key = 'nibras_'+school+'_db_v1';
@@ -3224,8 +3244,26 @@ async function __syncPull(school){
     // حتى لا يختفي عملُ المعلم ولا تغيب عنه بيانات زملائه في الفصول المشتركة.
     // لا نستبدل نسخة محلية ممتلئة بنسخة خادم فارغة لحظياً (مدرسة جديدة أو شريحة معطوبة) —
     // وإلا محى السحبُ كلَ حفظِ المعلم بعد إعادة فتح التطبيق بمجرد صفر عدد الطالبات/الفصول.
+    const __safeStoreSet = (kStore, objStore) => {
+      try{ window.__nibrasMemDB = window.__nibrasMemDB || {}; window.__nibrasMemDB[kStore] = objStore; }catch(_){}
+      const str = JSON.stringify(objStore);
+      try{
+        __origSetItem(kStore, str);
+        return true;
+      }catch(qe){
+        try{ localStorage.removeItem('nibras_sync_log_v1'); }catch(_){}
+        try{ localStorage.removeItem(pendKey); }catch(_){}
+        try{
+          __origSetItem(kStore, str);
+          return true;
+        }catch(qe2){
+          try{ __syncLogAdd({ ev:'pull-quota-fallback', school, bytes:str.length }); }catch(_){}
+          return false;
+        }
+      }
+    };
     if(!local){
-      __origSetItem(key, JSON.stringify(server));
+      __safeStoreSet(key, server);
       __syncLogAdd({ ev:'pull-replace-fresh', school, notes:(Array.isArray(server.notes)?server.notes.length:0) });
     } else if(!(serverHasData) && Array.isArray(local.students) && local.students.length > 0){
       // الخادم فارغ والنُسخة المحلية ممتلئة: نُبقي المحلية سليمة ولا نكتب فوقها فارغاً؛
@@ -3439,9 +3477,13 @@ async function __syncPull(school){
         __carryLocalAdjustedPoints(merged.pointsTotals, local.pointsTotals, unsyncP);
       }catch(e){}
       __syncLogAdd({ ev:'pull-merged', school, notesLocal:(Array.isArray(local.notes)?local.notes.length:0), notesServer:(Array.isArray(server.notes)?server.notes.length:0), notesOut:(Array.isArray(merged.notes)?merged.notes.length:0), hasPending:true });
-      __origSetItem(key, JSON.stringify(merged));
+      __safeStoreSet(key, merged);
     }
-  }catch(e){}
+    return { ok:true };
+  }catch(e){
+    try{ __syncLogAdd({ ev:'pull-exception', school, err:(e && e.message) || String(e) }); }catch(_){}
+    return { ok:false, err:(e && e.message) || 'exception' };
+  }
 }
 async function syncPullAll(){
   if(!__serverEnabled()) return;
@@ -3473,7 +3515,7 @@ async function syncPullAll(){
   // حتى تعكس التحليلات آخر بيانات الخادم دون انتظار تغيّر بادئة الرسائل فقط
   let dbSig = '';
   try{
-    const d2 = JSON.parse(localStorage.getItem(key) || 'null');
+    const d2 = JSON.parse(localStorage.getItem(key) || 'null') || (window.__nibrasMemDB && window.__nibrasMemDB[key]) || null;
     if(d2){
       const attArr = Array.isArray(d2.attendance) ? d2.attendance : [];
       const weakHash = a => a.reduce((acc, x) => (acc * 31 + (x && typeof x === 'object' ? String(x.id||'') + '|' + String(x.date||'') + '|' + String(x.status||'') + '|' + String(x.studentId||'') : '').length) % 999999937, 7);
@@ -3481,7 +3523,7 @@ async function syncPullAll(){
     }
   }catch(e){}
   const onLive = location.hash && location.hash !== '#/login';
-  const isChartPage = !location.hash || location.hash === '#/' || location.hash.indexOf('#/attendance') === 0;
+  const isChartPage = !location.hash || location.hash === '#/' || location.hash.indexOf('#/attendance') === 0 || !__uiDirty();
   const msgChanged = sig && sig !== (window.__lastMsgSig || '');
   const dbChanged = dbSig && dbSig !== (window.__lastDbSig || '');
   if(onLive && isChartPage && (msgChanged || dbChanged)){
@@ -3489,6 +3531,13 @@ async function syncPullAll(){
     if(dbChanged) window.__lastDbSig = dbSig;
     renderApp();
   }
+  try{
+    const dChk = JSON.parse(localStorage.getItem(key) || 'null') || (window.__nibrasMemDB && window.__nibrasMemDB[key]) || null;
+    const stuLen = (dChk && Array.isArray(dChk.students)) ? dChk.students.length : 0;
+    if(onLive && stuLen === 0){
+      __uiToast('⚠️ لم تكتمل مزامنة بيانات المدرسة من الخادم — تحققي من الاتصال أو أعيدي تحميل الصفحة.', true);
+    }
+  }catch(_){}
   if(onLive) __refreshAnalyticsCharts();
 }
 // إعادة جلب نسخة القسم من الخادم بعد أي عملية حساب (أول دخول، إنشاء مستخدم، إعادة تعيين...)
@@ -4178,7 +4227,12 @@ function loadDB(){
   // ويُحلّل JSON ويُجري تنظيفات على آلاف السجلات — فتُفتح صفحة الملاحظات ببطء
   // شديد. نحتفظ بآخر نسخة محلَّلة ما لم يتغيّر نصّ التخزين نفسه.
   if(raw && raw === __dbMemoRaw && __dbMemoObj) return __dbMemoObj;
-  if(!raw){ const d = seedDB(); saveDB(d); return d; }
+  if(!raw){
+    if(typeof window !== 'undefined' && window.__nibrasMemDB && window.__nibrasMemDB[k]){
+      return window.__nibrasMemDB[k];
+    }
+    const d = seedDB(); saveDB(d); return d;
+  }
   const d = JSON.parse(raw);
   // ترقية: تحويل teacherId المفرد إلى teacherIds متعدد (عدة معلمين لكل فصل)
   if(Array.isArray(d.classes)){
@@ -20539,7 +20593,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=218', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=219', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
