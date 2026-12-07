@@ -13726,11 +13726,18 @@ async function addNote(){
 
     if(!syncActive){
       try{ __draftClear('note'); }catch(e){}
+      try{ if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = 0; }catch(_){}
       __noteSaveBanner('✅ تم حفظ الملاحظة محلياً.', false);
       try{ noteType = 'POSITIVE'; }catch(e){}
       try{ renderApp(); }catch(e){}
       return { ok:true, localOnly:true, savedIds };
     }
+
+    // منع تداخل مزامنة PUT /api/db الكاملة أثناء إرسال POST /api/notes لتفادي 409 الكاذب
+    try{
+      if(typeof __syncTimers === 'object' && __syncTimers[school]){ clearTimeout(__syncTimers[school]); delete __syncTimers[school]; }
+      if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = Date.now() + 30000;
+    }catch(_){}
 
     // إرسال مباشر وذري عبر POST /api/notes/:school دون تعارض مع المزامنة الكاملة
     __saveGuardWatch(school, 'note', __saveGuardOutcome);
@@ -13741,7 +13748,7 @@ async function addNote(){
     let postRes = { ok: false, err: 'network:timeout' };
     try{
       const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 15000) : null;
+      const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 25000) : null;
       let resp = null;
       try{
         resp = await fetch('/api/notes/' + school, {
@@ -13787,6 +13794,7 @@ async function addNote(){
 
     if(postRes.ok){
       try{ __draftClear('note'); }catch(e){}
+      try{ if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = 0; }catch(_){}
       try{
         const dEl = document.getElementById('nDescription'); if(dEl) dEl.value = '';
         const oEl = document.getElementById('nOther'); if(oEl) oEl.value = '';
@@ -20531,7 +20539,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=217', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=218', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
