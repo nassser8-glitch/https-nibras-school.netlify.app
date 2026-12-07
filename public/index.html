@@ -2543,7 +2543,14 @@ let raw = null;
   // (كان الرفع يكتب نسخته القديمة فوق تعديلٍ وصل أثناء الجلب، فيختفي الحفظ للتو.)
   let __snapRaw = raw;
   let obj = null;
-  if(raw){ try{ obj = JSON.parse(raw); }catch(e){} }
+  try{
+    if(typeof window !== 'undefined' && window.__nibrasMemQuotaExceeded && window.__nibrasMemQuotaExceeded[key] && window.__nibrasMemDB && window.__nibrasMemDB[key]){
+      obj = window.__nibrasMemDB[key];
+      raw = '__mem__';
+      __snapRaw = raw;
+    }
+  }catch(_){}
+  if(!obj && raw){ try{ obj = JSON.parse(raw); }catch(e){} }
   if(!obj){
     // لا توجد نسخة محلية (خروج ثم دخول أو مسح تخزين): إن وُجدت نسخة احتياطية معلّقة
     // فلا نتخلى عنها — كانت نافذةُ السحب ترميها قبل أن يلتقطها الرفع، فتختفي نقطة
@@ -3230,7 +3237,13 @@ async function __syncPull(school){
     const key = 'nibras_'+school+'_db_v1';
     const pendKey = 'nibras_'+school+'_pending_v1';
     let local = null;
-    try{ local = JSON.parse(localStorage.getItem(key) || 'null'); }catch(e){}
+    try{
+      if(typeof window !== 'undefined' && window.__nibrasMemQuotaExceeded && window.__nibrasMemQuotaExceeded[key] && window.__nibrasMemDB && window.__nibrasMemDB[key]){
+        local = window.__nibrasMemDB[key];
+      } else {
+        local = JSON.parse(localStorage.getItem(key) || 'null');
+      }
+    }catch(e){}
     // يوجد احتياطي تعديلات لم تُرفع: لا نبدّل نسخة الجهاز ببيانات الخادم (قد تمسحها)؛
     // ندفع الاحتياطي أولاً ثم نعود للجلب لاحقاً.
     let pendExists = false;
@@ -3263,24 +3276,31 @@ async function __syncPull(school){
     // لا نستبدل نسخة محلية ممتلئة بنسخة خادم فارغة لحظياً (مدرسة جديدة أو شريحة معطوبة) —
     // وإلا محى السحبُ كلَ حفظِ المعلم بعد إعادة فتح التطبيق بمجرد صفر عدد الطالبات/الفصول.
     const __safeStoreSet = (kStore, objStore) => {
-      try{ window.__nibrasMemDB = window.__nibrasMemDB || {}; window.__nibrasMemDB[kStore] = objStore; }catch(_){}
+      try{
+        window.__nibrasMemDB = window.__nibrasMemDB || {};
+        window.__nibrasMemQuotaExceeded = window.__nibrasMemQuotaExceeded || {};
+        window.__nibrasMemDB[kStore] = objStore;
+      }catch(_){}
       const str = JSON.stringify(objStore);
       try{
         __origSetItem(kStore, str);
+        try{ window.__nibrasMemQuotaExceeded[kStore] = false; }catch(_){}
         return true;
       }catch(qe){
         try{ localStorage.removeItem('nibras_sync_log_v1'); }catch(_){}
-        try{ localStorage.removeItem(pendKey); }catch(_){}
         try{
           __origSetItem(kStore, str);
+          try{ window.__nibrasMemQuotaExceeded[kStore] = false; }catch(_){}
           return true;
         }catch(qe2){
+          try{ window.__nibrasMemQuotaExceeded[kStore] = true; }catch(_){}
           try{ __syncLogAdd({ ev:'pull-quota-fallback', school, bytes:str.length }); }catch(_){}
           return false;
         }
       }
     };
-    if(!local){
+    const __localIsEmptySeed = !!(local && Array.isArray(local.students) && local.students.length === 0 && Array.isArray(local.classes) && local.classes.length === 0 && (!Array.isArray(local.notes) || local.notes.length === 0));
+    if(!local || (__localIsEmptySeed && serverHasData)){
       __safeStoreSet(key, server);
       __syncLogAdd({ ev:'pull-replace-fresh', school, notes:(Array.isArray(server.notes)?server.notes.length:0) });
     } else if(!(serverHasData) && Array.isArray(local.students) && local.students.length > 0){
@@ -4239,11 +4259,11 @@ function loadSchoolDB(school){
 let __dbMemoRaw = null, __dbMemoObj = null;
 function loadDB(){
   const k = dbKey();
+  if(typeof window !== 'undefined' && window.__nibrasMemDB && window.__nibrasMemDB[k] &&
+     window.__nibrasMemQuotaExceeded && window.__nibrasMemQuotaExceeded[k]){
+    return window.__nibrasMemDB[k];
+  }
   let raw = localStorage.getItem(k);
-  // كاش قراءة: أدوات البحث (studentById/userById/currentUser/studentPointsMap/
-  // nibrasPioneerData…) كانت تستدعي loadDB() في كل صفّ، وكل استدعاء يقرأ التخزين
-  // ويُحلّل JSON ويُجري تنظيفات على آلاف السجلات — فتُفتح صفحة الملاحظات ببطء
-  // شديد. نحتفظ بآخر نسخة محلَّلة ما لم يتغيّر نصّ التخزين نفسه.
   if(raw && raw === __dbMemoRaw && __dbMemoObj) return __dbMemoObj;
   if(!raw){
     if(typeof window !== 'undefined' && window.__nibrasMemDB && window.__nibrasMemDB[k]){
@@ -4363,14 +4383,29 @@ function saveDB(d){
   // والحديث يحفظه لأن الدمج يحمل القبر) لكن الخادم لم يستقبله قط، فيعود
   // التحويل كاملاً عند الخروج وإعادة الدخول لأن logout يمسح ذاكرة المدرسة فيُنزَّل الخادم.
   d._ts = Date.now();
+  try{
+    window.__nibrasMemDB = window.__nibrasMemDB || {};
+    window.__nibrasMemQuotaExceeded = window.__nibrasMemQuotaExceeded || {};
+    window.__nibrasMemDB[k] = d;
+  }catch(_){}
   const __s = JSON.stringify(d);
-  localStorage.setItem(k, __s);
+  try{
+    localStorage.setItem(k, __s);
+    try{ window.__nibrasMemQuotaExceeded[k] = false; }catch(_){}
+  }catch(_qe){
+    try{ window.__nibrasMemQuotaExceeded[k] = true; }catch(_){}
+  }
   __dbMemoRaw = __s; __dbMemoObj = d;
 }
 function dbKeyFor(school){ return 'nibras_GIRLS_db_v1'; } // نظام قسم واحد: GIRLS
 function loadDBFor(school){
-  const raw = localStorage.getItem(dbKeyFor(school));
-  return raw ? JSON.parse(raw) : seedDBFor(school);
+  const k = dbKeyFor(school);
+  if(typeof window !== 'undefined' && window.__nibrasMemDB && window.__nibrasMemDB[k] &&
+     window.__nibrasMemQuotaExceeded && window.__nibrasMemQuotaExceeded[k]){
+    return window.__nibrasMemDB[k];
+  }
+  const raw = localStorage.getItem(k);
+  return raw ? JSON.parse(raw) : ((typeof window !== 'undefined' && window.__nibrasMemDB && window.__nibrasMemDB[k]) || seedDBFor(school));
 }
 
 function currentUser(){
@@ -20611,7 +20646,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=220', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=221', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
