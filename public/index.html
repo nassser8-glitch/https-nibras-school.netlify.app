@@ -2586,8 +2586,16 @@ let raw = null;
     // وإن كانت أقدم ⇒ دمجٌ محافظ لا يُمحى فيه أحد.
     // إرسال baseTs ضروري لأن ts وحده لا يميّز «تأخّر بجزء من الثانية» عن «نسخة قديمة فعلاً».
     let __pushBaseTs = 0;
+    const __fetchTimed = async (url, opts, ms) => {
+      if(typeof AbortController === 'undefined') return fetch(url, opts);
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, ms || 15000);
+      try{ return await fetch(url, Object.assign({}, opts || {}, { signal: ctrl.signal })); }
+      finally{ clearTimeout(tid); }
+    };
+    const __mergeWithLatestServer = async () => {
     try{
-      const mresp = await fetch(SYNC_API + school);
+      const mresp = await __fetchTimed(SYNC_API + school, {}, 15000);
       if(mresp.status === 401){
         // انتهت الجلسة قبل الرفع: لا نبتلع الصمت ولا نُبقي لافتة «جارٍ الحفظ» معلّقة —
         // نُبلّغ حارس الحفظ بسبب واضح، وتبقى البيانات في التخزين لتعود بعد الدخول.
@@ -2820,6 +2828,10 @@ let raw = null;
         }
       }
     }catch(e){}
+    return null;
+    };
+    const __initMergeAbort = await __mergeWithLatestServer();
+    if(__initMergeAbort) return __initMergeAbort;
     const stillEmpty = Array.isArray(obj.classes) && obj.classes.length === 0 && Array.isArray(obj.students) && obj.students.length === 0;
     if(stillEmpty) return { ok:false, skipped:true, empty:true };
     // الخادم يرفض الدفعة كاملة بـ400 إن كان أي قسم من الأقسام الثمانية ليس مصفوفة
@@ -2863,12 +2875,12 @@ let raw = null;
       for(; attempt < 3; attempt++){
         let resp = null;
         try{
-          resp = await fetch(SYNC_API + school, {
+          resp = await __fetchTimed(SYNC_API + school, {
             method:'PUT',
             headers:{ 'Content-Type':'application/json' },
             body: JSON.stringify({ ts: __syncTS(obj) || Date.now(), baseTs: __pushBaseTs, data: obj })
-          });
-        }catch(e){ resp = null; lastErr = 'network:' + ((e && e.message) || e); }
+          }, 20000);
+        }catch(e){ resp = null; lastErr = 'network:' + ((e && e.name === 'AbortError') ? 'timeout' : ((e && e.message) || e)); }
         if(!resp){ await new Promise(res => setTimeout(res, 1000 * (attempt + 1))); continue; }
         // سبب الرفض: نقرأ رسالة الخادم فتُعرف في السجل وفي التنبيه سبب رفض الدفعة.
         if(resp.status !== 200 && resp.status !== 401 && resp.status !== 403 && resp.status !== 429){
@@ -2876,7 +2888,20 @@ let raw = null;
           catch(e){ lastErr = String(resp.status); }
         }
         if(resp.status === 401){ lastErr = '401'; __handleAuthError(resp); return null; }
-        if(resp.status === 400 || resp.status === 409){ nonRetryable = true; return null; }
+        if(resp.status === 400){ nonRetryable = true; return null; }
+        if(resp.status === 409){
+          if(lastErr.indexOf('write_rejected') !== -1 && attempt < 2){
+            try{
+              const __reAbort = await __mergeWithLatestServer();
+              if(__reAbort){ lastErr = '401'; return null; }
+              __syncLogAdd({ ev:'push-409-remerge', school, attempt, ts:__syncTS(obj), baseTs:__pushBaseTs });
+            }catch(_){}
+            await new Promise(res => setTimeout(res, 250 * (attempt + 1)));
+            continue;
+          }
+          nonRetryable = true;
+          return null;
+        }
         if(resp.status === 403){
           // الحساب محجوب (بانتظار تغيير كلمة المرور مثلاً). نسجّل السبب لنعرف
           // سببَ رفض الرفع فعلاً، ونكمل مسار الفشل المعتاد فيُحتفظ بنسخة احتياطية
@@ -3177,9 +3202,29 @@ async function __syncPull(school){
     return;
   }
   try{
-    const resid = await fetch(SYNC_API + school);
-    if(resid.status === 401){ __handleAuthError(resid); return; }
-    if(!resid.ok) return;
+    let resid = null;
+    let lastPullErr = '';
+    for(let pullTry = 0; pullTry < 3; pullTry++){
+      try{
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 25000) : null;
+        try{
+          resid = await fetch(SYNC_API + school, { signal: ctrl ? ctrl.signal : undefined });
+        } finally {
+          if(tid) clearTimeout(tid);
+        }
+        if(resid.status === 401){ __handleAuthError(resid); return { ok:false, err:'401' }; }
+        if(resid.ok) break;
+        lastPullErr = 'http_' + resid.status;
+      }catch(fe){
+        lastPullErr = (fe && fe.name === 'AbortError') ? 'timeout' : ((fe && fe.message) || 'network');
+      }
+      if(pullTry < 2) await new Promise(r => setTimeout(r, 600 * (pullTry + 1)));
+    }
+    if(!resid || !resid.ok){
+      try{ __syncLogAdd({ ev:'pull-fail', school, err:lastPullErr || 'unknown' }); }catch(_){}
+      return { ok:false, err:lastPullErr || 'unknown' };
+    }
     const j = await resid.json();
     if(!j || !j.data || !j.ts) return;
     const key = 'nibras_'+school+'_db_v1';
@@ -3217,8 +3262,26 @@ async function __syncPull(school){
     // حتى لا يختفي عملُ المعلم ولا تغيب عنه بيانات زملائه في الفصول المشتركة.
     // لا نستبدل نسخة محلية ممتلئة بنسخة خادم فارغة لحظياً (مدرسة جديدة أو شريحة معطوبة) —
     // وإلا محى السحبُ كلَ حفظِ المعلم بعد إعادة فتح التطبيق بمجرد صفر عدد الطالبات/الفصول.
+    const __safeStoreSet = (kStore, objStore) => {
+      try{ window.__nibrasMemDB = window.__nibrasMemDB || {}; window.__nibrasMemDB[kStore] = objStore; }catch(_){}
+      const str = JSON.stringify(objStore);
+      try{
+        __origSetItem(kStore, str);
+        return true;
+      }catch(qe){
+        try{ localStorage.removeItem('nibras_sync_log_v1'); }catch(_){}
+        try{ localStorage.removeItem(pendKey); }catch(_){}
+        try{
+          __origSetItem(kStore, str);
+          return true;
+        }catch(qe2){
+          try{ __syncLogAdd({ ev:'pull-quota-fallback', school, bytes:str.length }); }catch(_){}
+          return false;
+        }
+      }
+    };
     if(!local){
-      __origSetItem(key, JSON.stringify(server));
+      __safeStoreSet(key, server);
       __syncLogAdd({ ev:'pull-replace-fresh', school, notes:(Array.isArray(server.notes)?server.notes.length:0) });
     } else if(!(serverHasData) && Array.isArray(local.students) && local.students.length > 0){
       // الخادم فارغ والنُسخة المحلية ممتلئة: نُبقي المحلية سليمة ولا نكتب فوقها فارغاً؛
@@ -3432,9 +3495,13 @@ async function __syncPull(school){
         __carryLocalAdjustedPoints(merged.pointsTotals, local.pointsTotals, unsyncP);
       }catch(e){}
       __syncLogAdd({ ev:'pull-merged', school, notesLocal:(Array.isArray(local.notes)?local.notes.length:0), notesServer:(Array.isArray(server.notes)?server.notes.length:0), notesOut:(Array.isArray(merged.notes)?merged.notes.length:0), hasPending:true });
-      __origSetItem(key, JSON.stringify(merged));
+      __safeStoreSet(key, merged);
     }
-  }catch(e){}
+    return { ok:true };
+  }catch(e){
+    try{ __syncLogAdd({ ev:'pull-exception', school, err:(e && e.message) || String(e) }); }catch(_){}
+    return { ok:false, err:(e && e.message) || 'exception' };
+  }
 }
 async function syncPullAll(){
   if(!__serverEnabled()) return;
@@ -3466,7 +3533,7 @@ async function syncPullAll(){
   // حتى تعكس التحليلات آخر بيانات الخادم دون انتظار تغيّر بادئة الرسائل فقط
   let dbSig = '';
   try{
-    const d2 = JSON.parse(localStorage.getItem(key) || 'null');
+    const d2 = JSON.parse(localStorage.getItem(key) || 'null') || (window.__nibrasMemDB && window.__nibrasMemDB[key]) || null;
     if(d2){
       const attArr = Array.isArray(d2.attendance) ? d2.attendance : [];
       const weakHash = a => a.reduce((acc, x) => (acc * 31 + (x && typeof x === 'object' ? String(x.id||'') + '|' + String(x.date||'') + '|' + String(x.status||'') + '|' + String(x.studentId||'') : '').length) % 999999937, 7);
@@ -3474,7 +3541,7 @@ async function syncPullAll(){
     }
   }catch(e){}
   const onLive = location.hash && location.hash !== '#/login';
-  const isChartPage = !location.hash || location.hash === '#/' || location.hash.indexOf('#/attendance') === 0;
+  const isChartPage = !location.hash || location.hash === '#/' || location.hash.indexOf('#/attendance') === 0 || !__uiDirty();
   const msgChanged = sig && sig !== (window.__lastMsgSig || '');
   const dbChanged = dbSig && dbSig !== (window.__lastDbSig || '');
   if(onLive && isChartPage && (msgChanged || dbChanged)){
@@ -3482,6 +3549,13 @@ async function syncPullAll(){
     if(dbChanged) window.__lastDbSig = dbSig;
     renderApp();
   }
+  try{
+    const dChk = JSON.parse(localStorage.getItem(key) || 'null') || (window.__nibrasMemDB && window.__nibrasMemDB[key]) || null;
+    const stuLen = (dChk && Array.isArray(dChk.students)) ? dChk.students.length : 0;
+    if(onLive && stuLen === 0){
+      __uiToast('⚠️ لم تكتمل مزامنة بيانات المدرسة من الخادم — تحققي من الاتصال أو أعيدي تحميل الصفحة.', true);
+    }
+  }catch(_){}
   if(onLive) __refreshAnalyticsCharts();
 }
 // إعادة جلب نسخة القسم من الخادم بعد أي عملية حساب (أول دخول، إنشاء مستخدم، إعادة تعيين...)
@@ -3734,6 +3808,33 @@ const notePointsMap = {
 function notePoints(type, category){
   if(notePointsMap[category] != null) return notePointsMap[category];
   return type === 'POSITIVE' ? 2 : -0.75; // لأخرى وتحرير
+}
+function normalizeNoteDisplay(n){
+  const cat = n && n.category ? String(n.category).trim() : '';
+  if(cat && notePointsMap[cat] != null){
+    const mapped = notePointsMap[cat];
+    const t = mapped > 0 ? 'POSITIVE' : (mapped < 0 ? 'NEGATIVE' : ((n && n.type === 'POSITIVE') ? 'POSITIVE' : 'NEGATIVE'));
+    return { type: t, points: mapped };
+  }
+  const type = (n && n.type === 'POSITIVE') ? 'POSITIVE' : 'NEGATIVE';
+  let pts = (n && n.points != null && n.points !== '' && !Number.isNaN(Number(n.points)))
+    ? Number(n.points)
+    : notePoints(type, cat);
+  if(type === 'NEGATIVE' && pts > 0) pts = -Math.abs(pts);
+  if(type === 'POSITIVE' && pts < 0) pts = Math.abs(pts);
+  return { type, points: pts };
+}
+function resolveNoteStudent(n){
+  if(!n) return { student: null, displayName: '—', studentNo: '' };
+  let s = studentById(n.studentId);
+  if(!s && n.studentNo != null){
+    const noStr = String(n.studentNo).trim();
+    if(noStr) s = (loadDB().students || []).find(st => st && String(st.studentNo || '').trim() === noStr) || null;
+  }
+  const savedName = (n.studentName != null ? String(n.studentName).trim() : '');
+  const savedNo = (n.studentNo != null ? String(n.studentNo).trim() : '');
+  const displayName = s?.fullName || savedName || (savedNo ? ('رقم ' + savedNo) : '—');
+  return { student: s, displayName, studentNo: s?.studentNo || savedNo };
 }
 /* ===== خصوصية ملاحظات الطالبات =====
    المالك هو createdBy (معرّف مستخدم ثابت). لا يُشتق من الاسم ولا من الطالبة.
@@ -4086,7 +4187,8 @@ function __setNavDate(iso){
     if (td) timetableDay = td.key;
   }
   if (typeof reportState !== 'undefined' && reportState) {
-    reportState.from = iso; reportState.to = iso; reportState.rows = null;
+    reportState.from = iso; reportState.to = iso;
+    reportState.rows = (typeof computeReportRows === 'function' && (location.hash || '').indexOf('#/reports') === 0) ? computeReportRows() : null;
   }
   if (typeof renderApp === 'function') renderApp();
 }
@@ -4143,7 +4245,12 @@ function loadDB(){
   // ويُحلّل JSON ويُجري تنظيفات على آلاف السجلات — فتُفتح صفحة الملاحظات ببطء
   // شديد. نحتفظ بآخر نسخة محلَّلة ما لم يتغيّر نصّ التخزين نفسه.
   if(raw && raw === __dbMemoRaw && __dbMemoObj) return __dbMemoObj;
-  if(!raw){ const d = seedDB(); saveDB(d); return d; }
+  if(!raw){
+    if(typeof window !== 'undefined' && window.__nibrasMemDB && window.__nibrasMemDB[k]){
+      return window.__nibrasMemDB[k];
+    }
+    const d = seedDB(); saveDB(d); return d;
+  }
   const d = JSON.parse(raw);
   // ترقية: تحويل teacherId المفرد إلى teacherIds متعدد (عدة معلمين لكل فصل)
   if(Array.isArray(d.classes)){
@@ -9832,7 +9939,7 @@ function showTodayAttendance(){
   const d = loadDB();
   const students = getVisibleStudents();
   const visibleIds = new Set(students.map(s => s.id));
-  const today = todayStr();
+  const today = canNavigateDate() ? __navDate : todayStr();
   const recsInit = d.attendance.filter(a => a.date === today && visibleIds.has(a.studentId));
   const uniq = new Map();
   recsInit.forEach(a => uniq.set(a.studentId, __attWinner(uniq.get(a.studentId), a)));
@@ -10395,7 +10502,7 @@ function showAttendanceList(status){
   const d = loadDB();
   const students = getVisibleStudents();
   const visibleIds = new Set(students.map(s => s.id));
-  const today = todayStr();
+  const today = canNavigateDate() ? __navDate : todayStr();
   const recsInit = d.attendance.filter(a => a.date === today && __attEffStatus(a) === status && visibleIds.has(a.studentId));
   const isAbsent = status === 'ABSENT';
   const absTypeLabel = t => t === 'EXCUSED' ? 'مستأذن' : (t === 'ESCAPE' ? 'هارب من الحصة' : 'غائب');
@@ -10434,7 +10541,7 @@ function showAttendanceList(status){
 }
 function showTeacherAbsenceList(){
   const d = loadDB();
-  const todayKey = localDateKey(new Date());
+  const todayKey = canNavigateDate() ? __navDate : localDateKey(new Date());
   const teachers = d.users.filter(u => ((u.role === 'TEACHER') || isAdminRole(u.role)) && u.active);
   const absent = teachers.filter(t => (t.absences||[]).includes(todayKey));
   const rows = absent.length === 0 ? `<tr><td colspan="4" style="text-align:center;padding:20px;color:#9ca3af">لا يوجد غائبون اليوم ✅</td></tr>` :
@@ -10462,7 +10569,7 @@ function showTeacherAbsenceList(){
 }
 function showTeacherLateList(){
   const d = loadDB();
-  const todayKey = localDateKey(new Date());
+  const todayKey = canNavigateDate() ? __navDate : localDateKey(new Date());
   const teachers = d.users.filter(u => ((u.role === 'TEACHER') || isAdminRole(u.role)) && u.active);
   const late = teachers.filter(t => (t.markedLate||[]).includes(todayKey));
   const rows = late.length === 0 ? `<tr><td colspan="4" style="text-align:center;padding:20px;color:#9ca3af">لا يوجد متأخرون اليوم ✅</td></tr>` :
@@ -11874,10 +11981,10 @@ function pointItems(d){
   // أي محتوى. العَلَم hiddenNote يجعل العنصر يُحسَب في الرقم ويُخفى في العرض.
   d.notes.forEach(n => {
     if(n && n.deleted) return;
-    const pts = (n.points ?? notePoints(n.type, n.category));
-    items.push({ studentId:n.studentId, type:n.type, category:n.category,
+    const norm = normalizeNoteDisplay(n);
+    items.push({ studentId:n.studentId, type:norm.type, category:n.category,
       description:NRC_canSeeNote(n) ? n.description : null,
-      points:pts, createdBy:n.createdBy, createdAt:n.createdAt, kind:'note',
+      points:norm.points, createdBy:n.createdBy, createdAt:n.createdAt, kind:'note',
       hiddenNote: !NRC_canSeeNote(n) });
   });
   d.attendance.forEach(a => {
@@ -13144,15 +13251,22 @@ function renderNotes(){
   const me = currentUser();
   const rows = notes.length === 0 ? `<tr><td colspan="8" style="text-align:center;padding:24px;color:#9ca3af">لا توجد ملاحظات بعد</td></tr>` :
     notes.map(n => {
-      const s = studentById(n.studentId); const by = userById(n.createdBy);
-      const pts = n.points ?? notePoints(n.type, n.category);
+      const ns = (typeof resolveNoteStudent === 'function')
+        ? resolveNoteStudent(n)
+        : { student: studentById(n.studentId), displayName: (n.studentName || '—') };
+      const s = ns.student; const by = userById(n.createdBy);
+      const norm = (typeof normalizeNoteDisplay === 'function')
+        ? normalizeNoteDisplay(n)
+        : { type: n.type, points: (n.points ?? notePoints(n.type, n.category)) };
+      const pts = norm.points;
       const canDel = NRC_deletableNote(n, me);
       const canEdit = typeof NRC_editableNote === 'function' ? NRC_editableNote(n, me) : false;
       const byName = by?.name || n.createdByName || '—';
       const byRole = n.createdByRole || by?.role || '';
+      const studentCell = isStudent ? '' : (s ? studentNameLink(s, ptsMapNotes[s.id] || 0) : escapeHtml(ns.displayName));
       return `<tr>
-        <td style="font-weight:600">${isStudent ? '' : studentNameLink(s, s ? (ptsMapNotes[s.id] || 0) : undefined)}</td>
-        <td style="color:${n.type==='POSITIVE'?'#16a34a':'#dc2626'}">${n.type==='POSITIVE'?'🟢 إيجابية':'🔴 سلبية'}</td>
+        <td style="font-weight:600">${studentCell}</td>
+        <td style="color:${norm.type==='POSITIVE'?'#16a34a':'#dc2626'}">${norm.type==='POSITIVE'?'🟢 إيجابية':'🔴 سلبية'}</td>
         <td>${escapeHtml(n.category)}</td>
         <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${n.description ? escapeHtml(n.description) : '—'}</td>
         <td>${escapeHtml(byName)}${byRole ? ' <span class="muted small">(' + escapeHtml(byRole) + ')</span>' : ''}</td>
@@ -13212,7 +13326,10 @@ function renderNotes(){
     <input id="nOther" class="input" style="display:none;margin-bottom:12px" placeholder="✍ اكتب المخالفة / الملاحظة هنا..." data-tip="اكتب وصفًا للمخالفة/الملاحظة إذا اخترت فئة (أخرى) من القائمة" />
     <div id="nFreeHint" class="card mb" style="display:none;background:#fffbeb;border:1px solid #fde68a;padding:10px;font-size:13px">✍️ اكتب تعليقك الحر في خانة الوصف أدناه</div>
     <textarea id="nDescription" class="input" rows="3" placeholder="وصف الملاحظة (اختياري للخيارات الجاهزة، مطلوب لتحرير)" style="margin-bottom:12px" data-tip="وصف تفصيلي اختياري للملاحظة — يُضاف كتعليق توضيحي على السجل"></textarea>
-    <button class="btn-primary" onclick="addNote()">حفظ</button>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <button type="button" id="btnSaveNote" class="btn-primary" onclick="addNote()">حفظ</button>
+      <span id="noteFormStatus" style="font-size:13px;font-weight:700"></span>
+    </div>
   </div>`}
   <div class="card table-card">
     <table class="data-table"><thead><tr><th>الطالب</th><th>النوع</th><th>الفئة</th><th>الوصف</th><th>بواسطة</th><th>التاريخ</th><th>النقاط</th><th></th></tr></thead>
@@ -13370,7 +13487,7 @@ function __saveReasonText(err){
   if(e.indexOf('429') === 0) return __SAVE_REASON.rate;
   if(e.indexOf('400') === 0) return __SAVE_REASON.bad;
   if(/^5\d\d/.test(e)) return __SAVE_REASON.server;
-  return __SAVE_REASON.unknown;
+  return (e === 'unknown') ? __SAVE_REASON.unknown : (__SAVE_REASON.unknown + ' (' + e + ')');
 }
 const __SAVE_LABEL = {
   'note':            { ok:'✅ تم حفظ الملاحظة على الخادم بنجاح.',   mid:'🔵 جارٍ حفظ الملاحظة على الخادم...',   noun:'ملاحظتك' },
@@ -13449,11 +13566,49 @@ function __saveGuardCopy(){
     __noteSaveBanner('📋 نُسخ النص إلى الحافظة.', false);
   }catch(e){}
 }
-function __saveGuardRetry(kind){
+async function __saveGuardRetry(kind){
   try{ __saveGuardDismiss(); }catch(e){}
   const school = getActiveSchool();
   if(!school || !__serverEnabled() || !__syncEnabled()) return;
   __noteSaveBanner((__SAVE_LABEL[kind] || {}).mid || '🔵 جارٍ إعادة الحفظ على الخادم...', false);
+  if(kind === 'note'){
+    try{
+      const d = loadDB();
+      const unp = typeof __unpushedIds === 'function' ? __unpushedIds(school) : [];
+      const dr = __draftGet('note') || {};
+      const toSend = (d.notes || []).filter(n => n && !n.deleted && (
+        unp.includes(n.id) || (dr.cid && n.batchId === dr.cid)
+      ));
+      if(toSend.length){
+        const resp = await fetch('/api/notes/' + school, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: toSend })
+        });
+        if(resp.status === 401){ try{ __handleAuthError(resp); }catch(_){} __saveGuardOutcome({ ok:false, err:'401' }, 'note'); return; }
+        const j = await resp.json().catch(() => null);
+        if(resp.ok && j && j.ok){
+          const dNow = loadDB();
+          if(Array.isArray(j.notes) && j.notes.length) dNow.notes = NRC_mergeNotes(dNow.notes || [], j.notes);
+          if(j.ts) dNow._ts = j.ts;
+          saveDB(dNow);
+          const st = __pushState(school);
+          st.lastOkAt = Date.now();
+          if(j.ts) st.lastOkTs = j.ts;
+          try{ __clearUnpushed(school); }catch(_){}
+          try{ localStorage.removeItem('nibras_' + school + '_pending_v1'); }catch(_){}
+          __saveGuardOutcome({ ok:true }, 'note');
+          return;
+        }
+        const errTag = (j && j.error) ? (resp.status + ':' + j.error) : String(resp.status);
+        __saveGuardOutcome({ ok:false, err:errTag }, 'note');
+        return;
+      }
+    }catch(e){
+      __saveGuardOutcome({ ok:false, err:'network:' + ((e && e.message) || e) }, 'note');
+      return;
+    }
+  }
   __saveGuardWatch(school, kind, __saveGuardOutcome);
   __refreshSaveStatus();
   try{ __syncPush(school); }catch(e){}
@@ -13573,7 +13728,7 @@ try{
   }
 }catch(e){}
 
-function addNote(){
+async function addNote(){
   const ids = getCheckedStudentIds('n');
   let category = document.getElementById('nCategory').value;
   const description = document.getElementById('nDescription').value.trim();
@@ -13586,6 +13741,10 @@ function addNote(){
   if(category === 'تحرير' && !description){ alert('اكتب تعليقك في خانة الوصف'); return; }
   if(savingNote) return;
   savingNote = true;
+  const saveBtn = document.getElementById('btnSaveNote');
+  const statusEl = document.getElementById('noteFormStatus');
+  if(saveBtn){ saveBtn.disabled = true; saveBtn.textContent = 'جارٍ الحفظ...'; }
+  if(statusEl){ statusEl.style.color = '#1d4ed8'; statusEl.textContent = '🔵 جارٍ حفظ الملاحظة على الخادم...'; }
   try {
     const d = loadDB();
     // اشتقاق نوع الملاحظة من الفئة المختارة تلقائياً حتى لا يحدث خلل بأن تكون
@@ -13624,23 +13783,120 @@ function addNote(){
     saveDB(d);
     // مسودة محلية تحفظ نصّ المعلمة حتى تأكيد الخادم (لا تُمسح إلا عند النجاح)
     __draftSet('note', { cid: batchId, category, description });
+    const school = getActiveSchool();
+    const syncActive = __serverEnabled() && __syncEnabled() && !!school;
     try{
-      if(__serverEnabled() && __syncEnabled()){
-        __markNotesUnpushed(getActiveSchool(), savedIds);
+      if(syncActive){
+        __markNotesUnpushed(school, savedIds);
         setTimeout(__refreshUnpushedBar, 0);
       }
     }catch(e){}
     // الرصيد على الشاشة محدَّث فوراً للطالبات الجديدات فقط (لا نضيف مرتين عند
     // إعادة الإرسال)، لأن أرصدة الخادم لم تصل بعد.
     newSids.forEach(sid => __adjustLocalPoints(sid, points));
-    __syncLogAdd({ ev:'note-saved', school:getActiveSchool(), batch:batchId, count:ids.length, type:effType, cat:category, by:createdById, byName:(currentUser()||{}).name || '?' });
-    // لا نجاح قبل تأكيد الخادم: نعلّق المراقب ونطلب الرفع الفوري، والمؤشر يعكس الحالة.
-    __saveGuardWatch(getActiveSchool(), 'note', __saveGuardOutcome);
+    __syncLogAdd({ ev:'note-saved', school, batch:batchId, count:ids.length, type:effType, cat:category, by:createdById, byName:(currentUser()||{}).name || '?' });
+
+    if(!syncActive){
+      try{ __draftClear('note'); }catch(e){}
+      try{ if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = 0; }catch(_){}
+      __noteSaveBanner('✅ تم حفظ الملاحظة محلياً.', false);
+      try{ noteType = 'POSITIVE'; }catch(e){}
+      try{ renderApp(); }catch(e){}
+      return { ok:true, localOnly:true, savedIds };
+    }
+
+    // منع تداخل مزامنة PUT /api/db الكاملة أثناء إرسال POST /api/notes لتفادي 409 الكاذب
+    try{
+      if(typeof __syncTimers === 'object' && __syncTimers[school]){ clearTimeout(__syncTimers[school]); delete __syncTimers[school]; }
+      if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = Date.now() + 30000;
+    }catch(_){}
+
+    // إرسال مباشر وذري عبر POST /api/notes/:school دون تعارض مع المزامنة الكاملة
+    __saveGuardWatch(school, 'note', __saveGuardOutcome);
     __noteSaveBanner('🔵 جارٍ حفظ الملاحظة على الخادم...', false);
     __refreshSaveStatus();
-    __syncSchedule(getActiveSchool(), 0);
+
+    const payloadNotes = (d.notes || []).filter(n => n && savedIds.includes(n.id));
+    let postRes = { ok: false, err: 'network:timeout' };
+    try{
+      const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 25000) : null;
+      let resp = null;
+      try{
+        resp = await fetch('/api/notes/' + school, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: payloadNotes }),
+          signal: ctrl ? ctrl.signal : undefined
+        });
+      } finally {
+        if(tid) clearTimeout(tid);
+      }
+      if(resp && resp.status === 401){
+        try{ __handleAuthError(resp); }catch(_){}
+        postRes = { ok: false, err: '401' };
+      } else if(resp && resp.ok){
+        const j = await resp.json().catch(() => null);
+        if(j && j.ok){
+          try{
+            const dNow = loadDB();
+            if(Array.isArray(j.notes) && j.notes.length){
+              dNow.notes = NRC_mergeNotes(dNow.notes || [], j.notes);
+            }
+            if(j.ts) dNow._ts = j.ts;
+            saveDB(dNow);
+            const st = __pushState(school);
+            st.lastOkAt = Date.now();
+            if(j.ts) st.lastOkTs = j.ts;
+            try{ __clearUnpushed(school); }catch(_){}
+            try{ localStorage.removeItem('nibras_' + school + '_pending_v1'); }catch(_){}
+          }catch(_){}
+          postRes = { ok: true, ts: j.ts };
+        } else {
+          postRes = { ok: false, err: (j && j.error) ? String(j.error) : '500:bad_json' };
+        }
+      } else if(resp){
+        const jErr = await resp.json().catch(() => null);
+        const errTag = (jErr && jErr.error) ? (resp.status + ':' + jErr.error) : String(resp.status);
+        postRes = { ok: false, err: errTag };
+      }
+    }catch(netErr){
+      postRes = { ok: false, err: 'network:' + ((netErr && netErr.name === 'AbortError') ? 'timeout' : ((netErr && netErr.message) || netErr)) };
+    }
+
+    if(postRes.ok){
+      try{ __draftClear('note'); }catch(e){}
+      try{ if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = 0; }catch(_){}
+      try{
+        const dEl = document.getElementById('nDescription'); if(dEl) dEl.value = '';
+        const oEl = document.getElementById('nOther'); if(oEl) oEl.value = '';
+        const fEl = document.getElementById('noteForm'); if(fEl) fEl.style.display = 'none';
+      }catch(e){}
+      if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم حفظ الملاحظة في قاعدة البيانات بنجاح.'; }
+      __noteSaveBanner('✅ تم حفظ الملاحظة في قاعدة البيانات بنجاح.', false);
+      try{ __saveGuardPanel({ show:false }); }catch(e){}
+      try{ noteType = 'POSITIVE'; }catch(e){}
+      try{ renderApp(); }catch(e){}
+      try{ setTimeout(__refreshSaveStatus, 0); }catch(e){}
+      return { ok:true, savedIds };
+    }
+
+    const errCode = postRes.err || 'unknown';
+    const reason = __saveReasonText(errCode) + ' (' + errCode + ')';
+    if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ لم يُحفظ على الخادم: ' + reason; }
+    __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة على الخادم: ' + reason, true);
+    try{ __saveGuardOutcome({ ok:false, err:errCode }, 'note'); }catch(e){}
+    return { ok:false, err:errCode, savedIds };
+  } catch (err) {
+    const msg = (err && err.message) ? err.message : String(err || 'unknown');
+    if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ حدث خطأ أثناء الحفظ: ' + msg; }
+    try{ __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة: ' + msg, true); }catch(_){}
+    try{ __saveGuardOutcome({ ok:false, err:msg }, 'note'); }catch(_){}
+    return { ok:false, err:msg };
   } finally {
     savingNote = false;
+    const btnNow = document.getElementById('btnSaveNote');
+    if(btnNow){ btnNow.disabled = false; btnNow.textContent = 'حفظ'; }
   }
 }
 
@@ -13728,6 +13984,12 @@ function saveEditNote(id){
   if(!newCat){ alert('يرجى كتابة أو تحديد فئة الملاحظة'); return; }
   n.category = newCat;
   n.description = newDesc;
+  if(notePointsMap[newCat] != null){
+    n.type = notePointsMap[newCat] >= 0 ? 'POSITIVE' : 'NEGATIVE';
+  }
+  const norm = normalizeNoteDisplay({ ...n, category: newCat });
+  n.type = norm.type;
+  n.points = norm.points;
   n.updatedAt = new Date().toISOString();
   saveDB(d);
   closeEditNoteModal();
@@ -13740,6 +14002,20 @@ function saveEditNote(id){
 function NRC_mergeNotes(base, add){
   if(!Array.isArray(base) || !Array.isArray(add)) return base || [];
   const m = new Map();
+  const batchKeys = new Map();
+  function batchKeyOf(x){
+    if(!x || !x.batchId || !x.studentId) return '';
+    return String(x.batchId).trim() + '|' + String(x.studentId).trim();
+  }
+  function preserveCreatedAt(winner, prev){
+    if(!winner || !prev || !prev.createdAt) return winner;
+    if(!winner.createdAt) return { ...winner, createdAt: prev.createdAt };
+    const tW = Date.parse(winner.createdAt), tP = Date.parse(prev.createdAt);
+    if(Number.isFinite(tP) && (!Number.isFinite(tW) || tP < tW)){
+      return { ...winner, createdAt: prev.createdAt };
+    }
+    return winner;
+  }
   // ===== خصوصية الملاحظات: إسقاط النسخ المحلية المملوكة لغيري فقط =====
   // يُطبَّق على الطرفين (base و add): فـ base قد يكون نسخة localStorage قديمة
   // نزلت قبل التطبيق وفيها كل الملاحظات، وإسقاطها منه هو ما يمنع بقاء نص
@@ -13748,25 +14024,38 @@ function NRC_mergeNotes(base, add){
   // المملوكة** (بلا createdBy) فلا تُسقط أبداً: لا نعرف صاحبتها، وفقدان وصول
   // المعلمة إلى ملاحظة قديمة كتبتها غير مقبول قبل مراجعة الأثر. تبقى محفوظة
   // على الجهاز، والعرض وحده يقرّر ما يظهر (§renderNotes).
-  for(const x of base) if(x && x.id != null && !NRC_noteBelongsToOther(x)) m.set(x.id, { n:x, v:0 });
+  for(const x of base){
+    if(x && x.id != null && !NRC_noteBelongsToOther(x)){
+      const bk = batchKeyOf(x);
+      if(bk && batchKeys.has(bk)) continue;
+      m.set(x.id, { n:x, v:0 });
+      if(bk) batchKeys.set(bk, x.id);
+    }
+  }
   for(const x of add){
     if(x && NRC_noteBelongsToOther(x)) continue;
     if(!x || x.id == null) continue;
-    const ex = m.get(x.id);
+    const bk = batchKeyOf(x);
+    const targetId = m.has(x.id) ? x.id : (bk && batchKeys.has(bk) ? batchKeys.get(bk) : x.id);
+    const ex = m.get(targetId);
     const nv = (typeof x._v === 'number') ? x._v : 0;
-    if(!ex){ m.set(x.id, { n:x, v:nv }); continue; }
+    if(!ex){
+      m.set(x.id, { n:x, v:nv });
+      if(bk) batchKeys.set(bk, x.id);
+      continue;
+    }
     // ===== ملكية مُكتسبة لا تُرجَع للنسخة المحلية =====
     // نسخة الخادم تحمل createdBy بعد اعتماد المطالبة، والنسخة المحلية بلا
     // مالك. لو رجّحنا محلياً لاختفت الملاحظة من جديد وظهر «طلبك قيد المراجعة»
     // إلى الأبد. لا نقبل createdBy من جهة العميل أصلاً — يقرّره الخادم وحده.
     const oa = !!(x && x.createdBy != null && String(x.createdBy).trim());
     const ob = !!(ex.n && ex.n.createdBy != null && String(ex.n.createdBy).trim());
-    if(oa && !ob){ m.set(x.id, { n:x, v:nv }); continue; }
+    if(oa && !ob){ m.set(targetId, { n:preserveCreatedAt(x, ex.n), v:nv }); continue; }
     // المحذوف يفوز (لا يُعاد إحياء نقطة حُذفت عن قصد من أي جهاز)
-    if(!!x.deleted || !!ex.n.deleted){ m.set(x.id, { n: (x.deleted ? x : ex.n), v: Math.max(nv, ex.v) }); continue; }
-    if(nv !== ex.v){ m.set(x.id, nv > ex.v ? { n:x, v:nv } : ex); continue; }
+    if(!!x.deleted || !!ex.n.deleted){ m.set(targetId, { n: (x.deleted ? preserveCreatedAt(x, ex.n) : ex.n), v: Math.max(nv, ex.v) }); continue; }
+    if(nv !== ex.v){ m.set(targetId, nv > ex.v ? { n:preserveCreatedAt(x, ex.n), v:nv } : ex); continue; }
     const ta = x.updatedAt || x.createdAt || 0, tb = ex.n.updatedAt || ex.n.createdAt || 0;
-    m.set(x.id, (ta >= tb) ? { n:x, v:nv } : ex);
+    m.set(targetId, (ta >= tb) ? { n:preserveCreatedAt(x, ex.n), v:nv } : ex);
   }
   return Array.from(m.values()).map(o => o.n);
 }
@@ -19062,6 +19351,12 @@ function renderReports(){
   const types = reportTypes.filter(t => !t.adminOnly || repAllowedAdmin(t));
   if(types.length && !types.some(t => t.value === reportState.type)) reportState.type = types[0].value;
   const isEng = reportState.type === 'teacher_engagement' || reportState.type === 'teacher_logins' || reportState.type === 'points_detail' || reportState.type === 'sync_log';
+  if(!isEng && canNavigateDate(user) && !reportState.from && !reportState.to && typeof __navDate === 'string' && __navDate){
+    reportState.from = __navDate; reportState.to = __navDate;
+  }
+  if((reportState.type === 'absence' || reportState.type === 'late') && reportState.rows === null && reportState.from && typeof computeReportRows === 'function'){
+    reportState.rows = computeReportRows();
+  }
   const periodOptions = [
     { value:'day', label:'اليوم' }, { value:'week', label:'هذا الأسبوع' }, { value:'month', label:'هذا الشهر' },
     { value:'term', label:'هذا الفصل' }, { value:'year', label:'منذ بداية العام' },
@@ -19204,9 +19499,10 @@ function computeReportRows(){
     rows = d.notes
       .filter(n => { const s = studentById(n.studentId); return !n.deleted && NRC_canSeeNote(n) && canSeeStudent(n.studentId) && (!classId || s?.classId===classId) && (!from && !to || inRange(n.createdAt.slice(0,10))); })
       .sort((a,b) => (__reportTimestampMs(b.createdAt) - __reportTimestampMs(a.createdAt)) || String(b.id||'').localeCompare(String(a.id||''),'en'))
-      .map(n => { const s = studentById(n.studentId); const by = userById(n.createdBy);
-        const pts = n.points ?? notePoints(n.type, n.category);
-        return { 'التاريخ':n.createdAt.slice(0,10), 'الطالب':s?.fullName||'—', 'النوع':noteTypeLabels[n.type], 'الفئة':n.category, 'الوصف':n.description, 'بواسطة':by?.name||'—', 'النقاط':(pts>0?'+':'')+pts }; });
+      .map(n => { const ns = resolveNoteStudent(n); const by = userById(n.createdBy);
+        const norm = normalizeNoteDisplay(n);
+        const pts = norm.points;
+        return { 'التاريخ':n.createdAt.slice(0,10), 'الطالب':ns.displayName, 'النوع':noteTypeLabels[norm.type], 'الفئة':n.category, 'الوصف':n.description, 'بواسطة':by?.name||n.createdByName||'—', 'النقاط':(pts>0?'+':'')+pts }; });
   } else if(type === 'transfers'){
     rows = d.transfers
       .filter(t => { const ss = studentIdsOf(t).map(id => studentById(id)).filter(Boolean); return ss.some(s => canSeeStudent(s.id) && (!classId || s?.classId===classId)) && (!from && !to || inRange(t.createdAt.slice(0,10))); })
@@ -20315,7 +20611,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=211', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=220', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
