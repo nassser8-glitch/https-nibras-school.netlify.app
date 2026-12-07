@@ -13172,8 +13172,13 @@ function renderNotes(){
   const me = currentUser();
   const rows = notes.length === 0 ? `<tr><td colspan="8" style="text-align:center;padding:24px;color:#9ca3af">لا توجد ملاحظات بعد</td></tr>` :
     notes.map(n => {
-      const ns = resolveNoteStudent(n); const s = ns.student; const by = userById(n.createdBy);
-      const norm = normalizeNoteDisplay(n);
+      const ns = (typeof resolveNoteStudent === 'function')
+        ? resolveNoteStudent(n)
+        : { student: studentById(n.studentId), displayName: (n.studentName || '—') };
+      const s = ns.student; const by = userById(n.createdBy);
+      const norm = (typeof normalizeNoteDisplay === 'function')
+        ? normalizeNoteDisplay(n)
+        : { type: n.type, points: (n.points ?? notePoints(n.type, n.category)) };
       const pts = norm.points;
       const canDel = NRC_deletableNote(n, me);
       const canEdit = typeof NRC_editableNote === 'function' ? NRC_editableNote(n, me) : false;
