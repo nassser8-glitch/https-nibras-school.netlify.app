@@ -3809,6 +3809,33 @@ function notePoints(type, category){
   if(notePointsMap[category] != null) return notePointsMap[category];
   return type === 'POSITIVE' ? 2 : -0.75; // لأخرى وتحرير
 }
+function normalizeNoteDisplay(n){
+  const cat = n && n.category ? String(n.category).trim() : '';
+  if(cat && notePointsMap[cat] != null){
+    const mapped = notePointsMap[cat];
+    const t = mapped > 0 ? 'POSITIVE' : (mapped < 0 ? 'NEGATIVE' : ((n && n.type === 'POSITIVE') ? 'POSITIVE' : 'NEGATIVE'));
+    return { type: t, points: mapped };
+  }
+  const type = (n && n.type === 'POSITIVE') ? 'POSITIVE' : 'NEGATIVE';
+  let pts = (n && n.points != null && n.points !== '' && !Number.isNaN(Number(n.points)))
+    ? Number(n.points)
+    : notePoints(type, cat);
+  if(type === 'NEGATIVE' && pts > 0) pts = -Math.abs(pts);
+  if(type === 'POSITIVE' && pts < 0) pts = Math.abs(pts);
+  return { type, points: pts };
+}
+function resolveNoteStudent(n){
+  if(!n) return { student: null, displayName: '—', studentNo: '' };
+  let s = studentById(n.studentId);
+  if(!s && n.studentNo != null){
+    const noStr = String(n.studentNo).trim();
+    if(noStr) s = (loadDB().students || []).find(st => st && String(st.studentNo || '').trim() === noStr) || null;
+  }
+  const savedName = (n.studentName != null ? String(n.studentName).trim() : '');
+  const savedNo = (n.studentNo != null ? String(n.studentNo).trim() : '');
+  const displayName = s?.fullName || savedName || (savedNo ? ('رقم ' + savedNo) : '—');
+  return { student: s, displayName, studentNo: s?.studentNo || savedNo };
+}
 /* ===== خصوصية ملاحظات الطالبات =====
    المالك هو createdBy (معرّف مستخدم ثابت). لا يُشتق من الاسم ولا من الطالبة.
    الطبقتان: الخادم (requireAuth + filterNotesForViewer) يمنع الإرجاع أساساً،
@@ -4160,7 +4187,8 @@ function __setNavDate(iso){
     if (td) timetableDay = td.key;
   }
   if (typeof reportState !== 'undefined' && reportState) {
-    reportState.from = iso; reportState.to = iso; reportState.rows = null;
+    reportState.from = iso; reportState.to = iso;
+    reportState.rows = (typeof computeReportRows === 'function' && (location.hash || '').indexOf('#/reports') === 0) ? computeReportRows() : null;
   }
   if (typeof renderApp === 'function') renderApp();
 }
@@ -9911,7 +9939,7 @@ function showTodayAttendance(){
   const d = loadDB();
   const students = getVisibleStudents();
   const visibleIds = new Set(students.map(s => s.id));
-  const today = todayStr();
+  const today = canNavigateDate() ? __navDate : todayStr();
   const recsInit = d.attendance.filter(a => a.date === today && visibleIds.has(a.studentId));
   const uniq = new Map();
   recsInit.forEach(a => uniq.set(a.studentId, __attWinner(uniq.get(a.studentId), a)));
@@ -10474,7 +10502,7 @@ function showAttendanceList(status){
   const d = loadDB();
   const students = getVisibleStudents();
   const visibleIds = new Set(students.map(s => s.id));
-  const today = todayStr();
+  const today = canNavigateDate() ? __navDate : todayStr();
   const recsInit = d.attendance.filter(a => a.date === today && __attEffStatus(a) === status && visibleIds.has(a.studentId));
   const isAbsent = status === 'ABSENT';
   const absTypeLabel = t => t === 'EXCUSED' ? 'مستأذن' : (t === 'ESCAPE' ? 'هارب من الحصة' : 'غائب');
@@ -10513,7 +10541,7 @@ function showAttendanceList(status){
 }
 function showTeacherAbsenceList(){
   const d = loadDB();
-  const todayKey = localDateKey(new Date());
+  const todayKey = canNavigateDate() ? __navDate : localDateKey(new Date());
   const teachers = d.users.filter(u => ((u.role === 'TEACHER') || isAdminRole(u.role)) && u.active);
   const absent = teachers.filter(t => (t.absences||[]).includes(todayKey));
   const rows = absent.length === 0 ? `<tr><td colspan="4" style="text-align:center;padding:20px;color:#9ca3af">لا يوجد غائبون اليوم ✅</td></tr>` :
@@ -10541,7 +10569,7 @@ function showTeacherAbsenceList(){
 }
 function showTeacherLateList(){
   const d = loadDB();
-  const todayKey = localDateKey(new Date());
+  const todayKey = canNavigateDate() ? __navDate : localDateKey(new Date());
   const teachers = d.users.filter(u => ((u.role === 'TEACHER') || isAdminRole(u.role)) && u.active);
   const late = teachers.filter(t => (t.markedLate||[]).includes(todayKey));
   const rows = late.length === 0 ? `<tr><td colspan="4" style="text-align:center;padding:20px;color:#9ca3af">لا يوجد متأخرون اليوم ✅</td></tr>` :
@@ -11953,10 +11981,10 @@ function pointItems(d){
   // أي محتوى. العَلَم hiddenNote يجعل العنصر يُحسَب في الرقم ويُخفى في العرض.
   d.notes.forEach(n => {
     if(n && n.deleted) return;
-    const pts = (n.points ?? notePoints(n.type, n.category));
-    items.push({ studentId:n.studentId, type:n.type, category:n.category,
+    const norm = normalizeNoteDisplay(n);
+    items.push({ studentId:n.studentId, type:norm.type, category:n.category,
       description:NRC_canSeeNote(n) ? n.description : null,
-      points:pts, createdBy:n.createdBy, createdAt:n.createdAt, kind:'note',
+      points:norm.points, createdBy:n.createdBy, createdAt:n.createdAt, kind:'note',
       hiddenNote: !NRC_canSeeNote(n) });
   });
   d.attendance.forEach(a => {
@@ -13235,9 +13263,10 @@ function renderNotes(){
       const canEdit = typeof NRC_editableNote === 'function' ? NRC_editableNote(n, me) : false;
       const byName = by?.name || n.createdByName || '—';
       const byRole = n.createdByRole || by?.role || '';
+      const studentCell = isStudent ? '' : (s ? studentNameLink(s, ptsMapNotes[s.id] || 0) : escapeHtml(ns.displayName));
       return `<tr>
-        <td style="font-weight:600">${isStudent ? '' : studentNameLink(s, s ? (ptsMapNotes[s.id] || 0) : undefined)}</td>
-        <td style="color:${n.type==='POSITIVE'?'#16a34a':'#dc2626'}">${n.type==='POSITIVE'?'🟢 إيجابية':'🔴 سلبية'}</td>
+        <td style="font-weight:600">${studentCell}</td>
+        <td style="color:${norm.type==='POSITIVE'?'#16a34a':'#dc2626'}">${norm.type==='POSITIVE'?'🟢 إيجابية':'🔴 سلبية'}</td>
         <td>${escapeHtml(n.category)}</td>
         <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${n.description ? escapeHtml(n.description) : '—'}</td>
         <td>${escapeHtml(byName)}${byRole ? ' <span class="muted small">(' + escapeHtml(byRole) + ')</span>' : ''}</td>
@@ -13955,6 +13984,12 @@ function saveEditNote(id){
   if(!newCat){ alert('يرجى كتابة أو تحديد فئة الملاحظة'); return; }
   n.category = newCat;
   n.description = newDesc;
+  if(notePointsMap[newCat] != null){
+    n.type = notePointsMap[newCat] >= 0 ? 'POSITIVE' : 'NEGATIVE';
+  }
+  const norm = normalizeNoteDisplay({ ...n, category: newCat });
+  n.type = norm.type;
+  n.points = norm.points;
   n.updatedAt = new Date().toISOString();
   saveDB(d);
   closeEditNoteModal();
@@ -13967,6 +14002,20 @@ function saveEditNote(id){
 function NRC_mergeNotes(base, add){
   if(!Array.isArray(base) || !Array.isArray(add)) return base || [];
   const m = new Map();
+  const batchKeys = new Map();
+  function batchKeyOf(x){
+    if(!x || !x.batchId || !x.studentId) return '';
+    return String(x.batchId).trim() + '|' + String(x.studentId).trim();
+  }
+  function preserveCreatedAt(winner, prev){
+    if(!winner || !prev || !prev.createdAt) return winner;
+    if(!winner.createdAt) return { ...winner, createdAt: prev.createdAt };
+    const tW = Date.parse(winner.createdAt), tP = Date.parse(prev.createdAt);
+    if(Number.isFinite(tP) && (!Number.isFinite(tW) || tP < tW)){
+      return { ...winner, createdAt: prev.createdAt };
+    }
+    return winner;
+  }
   // ===== خصوصية الملاحظات: إسقاط النسخ المحلية المملوكة لغيري فقط =====
   // يُطبَّق على الطرفين (base و add): فـ base قد يكون نسخة localStorage قديمة
   // نزلت قبل التطبيق وفيها كل الملاحظات، وإسقاطها منه هو ما يمنع بقاء نص
@@ -13975,25 +14024,38 @@ function NRC_mergeNotes(base, add){
   // المملوكة** (بلا createdBy) فلا تُسقط أبداً: لا نعرف صاحبتها، وفقدان وصول
   // المعلمة إلى ملاحظة قديمة كتبتها غير مقبول قبل مراجعة الأثر. تبقى محفوظة
   // على الجهاز، والعرض وحده يقرّر ما يظهر (§renderNotes).
-  for(const x of base) if(x && x.id != null && !NRC_noteBelongsToOther(x)) m.set(x.id, { n:x, v:0 });
+  for(const x of base){
+    if(x && x.id != null && !NRC_noteBelongsToOther(x)){
+      const bk = batchKeyOf(x);
+      if(bk && batchKeys.has(bk)) continue;
+      m.set(x.id, { n:x, v:0 });
+      if(bk) batchKeys.set(bk, x.id);
+    }
+  }
   for(const x of add){
     if(x && NRC_noteBelongsToOther(x)) continue;
     if(!x || x.id == null) continue;
-    const ex = m.get(x.id);
+    const bk = batchKeyOf(x);
+    const targetId = m.has(x.id) ? x.id : (bk && batchKeys.has(bk) ? batchKeys.get(bk) : x.id);
+    const ex = m.get(targetId);
     const nv = (typeof x._v === 'number') ? x._v : 0;
-    if(!ex){ m.set(x.id, { n:x, v:nv }); continue; }
+    if(!ex){
+      m.set(x.id, { n:x, v:nv });
+      if(bk) batchKeys.set(bk, x.id);
+      continue;
+    }
     // ===== ملكية مُكتسبة لا تُرجَع للنسخة المحلية =====
     // نسخة الخادم تحمل createdBy بعد اعتماد المطالبة، والنسخة المحلية بلا
     // مالك. لو رجّحنا محلياً لاختفت الملاحظة من جديد وظهر «طلبك قيد المراجعة»
     // إلى الأبد. لا نقبل createdBy من جهة العميل أصلاً — يقرّره الخادم وحده.
     const oa = !!(x && x.createdBy != null && String(x.createdBy).trim());
     const ob = !!(ex.n && ex.n.createdBy != null && String(ex.n.createdBy).trim());
-    if(oa && !ob){ m.set(x.id, { n:x, v:nv }); continue; }
+    if(oa && !ob){ m.set(targetId, { n:preserveCreatedAt(x, ex.n), v:nv }); continue; }
     // المحذوف يفوز (لا يُعاد إحياء نقطة حُذفت عن قصد من أي جهاز)
-    if(!!x.deleted || !!ex.n.deleted){ m.set(x.id, { n: (x.deleted ? x : ex.n), v: Math.max(nv, ex.v) }); continue; }
-    if(nv !== ex.v){ m.set(x.id, nv > ex.v ? { n:x, v:nv } : ex); continue; }
+    if(!!x.deleted || !!ex.n.deleted){ m.set(targetId, { n: (x.deleted ? preserveCreatedAt(x, ex.n) : ex.n), v: Math.max(nv, ex.v) }); continue; }
+    if(nv !== ex.v){ m.set(targetId, nv > ex.v ? { n:preserveCreatedAt(x, ex.n), v:nv } : ex); continue; }
     const ta = x.updatedAt || x.createdAt || 0, tb = ex.n.updatedAt || ex.n.createdAt || 0;
-    m.set(x.id, (ta >= tb) ? { n:x, v:nv } : ex);
+    m.set(targetId, (ta >= tb) ? { n:preserveCreatedAt(x, ex.n), v:nv } : ex);
   }
   return Array.from(m.values()).map(o => o.n);
 }
@@ -19289,6 +19351,12 @@ function renderReports(){
   const types = reportTypes.filter(t => !t.adminOnly || repAllowedAdmin(t));
   if(types.length && !types.some(t => t.value === reportState.type)) reportState.type = types[0].value;
   const isEng = reportState.type === 'teacher_engagement' || reportState.type === 'teacher_logins' || reportState.type === 'points_detail' || reportState.type === 'sync_log';
+  if(!isEng && canNavigateDate(user) && !reportState.from && !reportState.to && typeof __navDate === 'string' && __navDate){
+    reportState.from = __navDate; reportState.to = __navDate;
+  }
+  if((reportState.type === 'absence' || reportState.type === 'late') && reportState.rows === null && reportState.from && typeof computeReportRows === 'function'){
+    reportState.rows = computeReportRows();
+  }
   const periodOptions = [
     { value:'day', label:'اليوم' }, { value:'week', label:'هذا الأسبوع' }, { value:'month', label:'هذا الشهر' },
     { value:'term', label:'هذا الفصل' }, { value:'year', label:'منذ بداية العام' },
@@ -19431,9 +19499,10 @@ function computeReportRows(){
     rows = d.notes
       .filter(n => { const s = studentById(n.studentId); return !n.deleted && NRC_canSeeNote(n) && canSeeStudent(n.studentId) && (!classId || s?.classId===classId) && (!from && !to || inRange(n.createdAt.slice(0,10))); })
       .sort((a,b) => (__reportTimestampMs(b.createdAt) - __reportTimestampMs(a.createdAt)) || String(b.id||'').localeCompare(String(a.id||''),'en'))
-      .map(n => { const s = studentById(n.studentId); const by = userById(n.createdBy);
-        const pts = n.points ?? notePoints(n.type, n.category);
-        return { 'التاريخ':n.createdAt.slice(0,10), 'الطالب':s?.fullName||'—', 'النوع':noteTypeLabels[n.type], 'الفئة':n.category, 'الوصف':n.description, 'بواسطة':by?.name||'—', 'النقاط':(pts>0?'+':'')+pts }; });
+      .map(n => { const ns = resolveNoteStudent(n); const by = userById(n.createdBy);
+        const norm = normalizeNoteDisplay(n);
+        const pts = norm.points;
+        return { 'التاريخ':n.createdAt.slice(0,10), 'الطالب':ns.displayName, 'النوع':noteTypeLabels[norm.type], 'الفئة':n.category, 'الوصف':n.description, 'بواسطة':by?.name||n.createdByName||'—', 'النقاط':(pts>0?'+':'')+pts }; });
   } else if(type === 'transfers'){
     rows = d.transfers
       .filter(t => { const ss = studentIdsOf(t).map(id => studentById(id)).filter(Boolean); return ss.some(s => canSeeStudent(s.id) && (!classId || s?.classId===classId)) && (!from && !to || inRange(t.createdAt.slice(0,10))); })
