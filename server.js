@@ -2976,13 +2976,15 @@ app.put('/api/db/:school', requireAuth, (req, res) => {
         const cur = unameMap0.has(u.id) ? String(unameMap0.get(u.id) || '').trim().toLowerCase() : '';
         if (want && want !== cur) wantedNames.push({ id: u.id, username: want });
       }
-      for (const w of wantedNames) {
-        try {
-          await db.updateUserIdentity(w.id, { username: w.username });
-          console.log('[username-apply]', school, 'طلب تصحيح اسم مستخدم →', w.username, '|', req.session.user_id);
-        } catch (e) {
-          console.warn('[username-apply] فشل', w.id, e.message);
-          return res.status(409).json({ error: 'username_taken', username: w.username });
+      if (['ADMIN', 'AGENT'].includes(req.session.role)) {
+        for (const w of wantedNames) {
+          try {
+            await db.updateUserIdentity(w.id, { username: w.username });
+            console.log('[username-apply]', school, 'طلب تصحيح اسم مستخدم →', w.username, '|', req.session.user_id);
+          } catch (e) {
+            console.warn('[username-apply] فشل', w.id, e.message);
+            return res.status(409).json({ error: 'username_taken', username: w.username });
+          }
         }
       }
       const unameMap = wantedNames.length ? await db.usernamesByIds([...uidSet]) : unameMap0;

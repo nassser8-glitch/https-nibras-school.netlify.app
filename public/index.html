@@ -2586,8 +2586,15 @@ let raw = null;
     // وإن كانت أقدم ⇒ دمجٌ محافظ لا يُمحى فيه أحد.
     // إرسال baseTs ضروري لأن ts وحده لا يميّز «تأخّر بجزء من الثانية» عن «نسخة قديمة فعلاً».
     let __pushBaseTs = 0;
+    const __fetchTimed = async (url, opts, ms) => {
+      if(typeof AbortController === 'undefined') return fetch(url, opts);
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, ms || 15000);
+      try{ return await fetch(url, Object.assign({}, opts || {}, { signal: ctrl.signal })); }
+      finally{ clearTimeout(tid); }
+    };
     try{
-      const mresp = await fetch(SYNC_API + school);
+      const mresp = await __fetchTimed(SYNC_API + school, {}, 15000);
       if(mresp.status === 401){
         // انتهت الجلسة قبل الرفع: لا نبتلع الصمت ولا نُبقي لافتة «جارٍ الحفظ» معلّقة —
         // نُبلّغ حارس الحفظ بسبب واضح، وتبقى البيانات في التخزين لتعود بعد الدخول.
@@ -2863,12 +2870,12 @@ let raw = null;
       for(; attempt < 3; attempt++){
         let resp = null;
         try{
-          resp = await fetch(SYNC_API + school, {
+          resp = await __fetchTimed(SYNC_API + school, {
             method:'PUT',
             headers:{ 'Content-Type':'application/json' },
             body: JSON.stringify({ ts: __syncTS(obj) || Date.now(), baseTs: __pushBaseTs, data: obj })
-          });
-        }catch(e){ resp = null; lastErr = 'network:' + ((e && e.message) || e); }
+          }, 20000);
+        }catch(e){ resp = null; lastErr = 'network:' + ((e && e.name === 'AbortError') ? 'timeout' : ((e && e.message) || e)); }
         if(!resp){ await new Promise(res => setTimeout(res, 1000 * (attempt + 1))); continue; }
         // سبب الرفض: نقرأ رسالة الخادم فتُعرف في السجل وفي التنبيه سبب رفض الدفعة.
         if(resp.status !== 200 && resp.status !== 401 && resp.status !== 403 && resp.status !== 429){
@@ -13693,7 +13700,7 @@ async function addNote(){
     __refreshSaveStatus();
 
     let res = null;
-    for(let tries = 0; tries < 3; tries++){
+    for(let tries = 0; tries < 10; tries++){
       res = await __syncPush(school);
       if(res && (res.ok || (!res.stale && res.err))) break;
       await new Promise(r => setTimeout(r, 250));
@@ -13703,6 +13710,11 @@ async function addNote(){
     const notesDropped = droppedList.includes('notes');
     if(res && res.ok && !notesDropped){
       try{ __draftClear('note'); }catch(e){}
+      try{
+        const dEl = document.getElementById('nDescription'); if(dEl) dEl.value = '';
+        const oEl = document.getElementById('nOther'); if(oEl) oEl.value = '';
+        const fEl = document.getElementById('noteForm'); if(fEl) fEl.style.display = 'none';
+      }catch(e){}
       if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم حفظ الملاحظة على الخادم بنجاح.'; }
       __noteSaveBanner('✅ تم حفظ الملاحظة على الخادم بنجاح.', false);
       try{ __saveGuardPanel({ show:false }); }catch(e){}
@@ -13712,12 +13724,18 @@ async function addNote(){
       return { ok:true, savedIds };
     }
 
-    const errCode = notesDropped ? '403' : ((res && res.err) || 'unknown');
+    const errCode = notesDropped ? '403' : ((res && res.err) || 'network:timeout');
     const reason = __saveReasonText(errCode);
     if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ لم يُحفظ على الخادم: ' + reason; }
     __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة على الخادم: ' + reason, true);
     try{ __saveGuardOutcome({ ok:false, err:errCode }, 'note'); }catch(e){}
     return { ok:false, err:errCode, savedIds };
+  } catch (err) {
+    const msg = (err && err.message) ? err.message : String(err || 'unknown');
+    if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ حدث خطأ أثناء الحفظ: ' + msg; }
+    try{ __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة: ' + msg, true); }catch(_){}
+    try{ __saveGuardOutcome({ ok:false, err:msg }, 'note'); }catch(_){}
+    return { ok:false, err:msg };
   } finally {
     savingNote = false;
     const btnNow = document.getElementById('btnSaveNote');
@@ -20436,7 +20454,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=214', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=215', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
