@@ -1,5 +1,5 @@
 ﻿/* نبراس — Service Worker للتثبيت والعمل دون اتصال */
-const CACHE_NAME = 'nibras-v215';
+const CACHE_NAME = 'nibras-v216';
 const CORE_ASSETS = [
   './',
   './index.html',

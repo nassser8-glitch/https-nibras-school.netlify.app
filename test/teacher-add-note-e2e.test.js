@@ -36,22 +36,17 @@ function extractFn(src, name){
   throw new Error(`Unbalanced braces for ${name}`);
 }
 
-test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, show status, and verify DB persistence', async () => {
+test('Teachers (Amal2 and Noura1) save notes atomically via POST /api/notes/GIRLS without duplicates or hang', async () => {
   const amal = { id: 'u-amal2', username: 'Amal2', name: 'أمل الشامي', role: 'TEACHER', school: 'GIRLS', active: true };
   const teacher2 = { id: 'u-noura', username: 'Noura1', name: 'نورة القحطاني', role: 'TEACHER', school: 'GIRLS', active: true };
   const admin = { id: 'u-admin', username: 'admin', name: 'المدير', role: 'ADMIN', school: 'GIRLS', active: true };
 
+  assert.ok(SERVER_SRC.includes("app.post('/api/notes/:school'"), 'POST /api/notes/:school route must exist in server.js');
+
   let serverNotes = [
     { id: 'n-legacy-1', studentId: 'stu-old', type: 'NEGATIVE', category: 'التأخر', points: -0.25, createdBy: 'u-basma', createdAt: '2026-09-10T08:00:00.000Z' },
-    { id: 'n-other-del', studentId: 'stu-1', type: 'POSITIVE', category: 'التعاون', points: 4, createdBy: 'u-other', deleted: true, createdAt: '2026-11-01T08:00:00.000Z' },
   ];
-
-  const rulesMatch = SERVER_SRC.match(/notes:\s*\[([^\]]+)\]/);
-  assert.ok(rulesMatch && rulesMatch[1].includes("'TEACHER'"), 'TEACHER must be allowed to write notes in SECTION_RULES');
-
-  const mergeSection = vm.runInNewContext(
-    '(function(){ ' + extractFn(SERVER_SRC, 'mergeSection') + '; return mergeSection; })()'
-  );
+  let serverTs = 1000;
 
   async function runClientAddNote(teacher, stuId, cat, desc, typeStr, opts = {}){
     const mapMatch = INDEX_HTML.match(/const notePointsMap\s*=\s*\{[\s\S]*?\};/)[0];
@@ -70,8 +65,10 @@ test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, sho
     let draft = opts.retryDraft || null;
     const btnState = { disabled: false, textContent: 'حفظ' };
     const statusEl = { style: { color: '' }, textContent: '' };
+    const formEl = { style: { display: 'block' } };
+    const pushSt = { lastOkAt: 0, lastOkTs: 0 };
     let renderCount = 0;
-    let pushCalls = 0;
+    let postCalls = 0;
 
     const ctx = {
       loadDB: () => localDb,
@@ -83,6 +80,7 @@ test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, sho
         getElementById: (id) => {
           if(id === 'btnSaveNote') return btnState;
           if(id === 'noteFormStatus') return statusEl;
+          if(id === 'noteForm') return formEl;
           return { value: id === 'nCategory' ? cat : (id === 'nDescription' ? desc : '') };
         }
       },
@@ -95,6 +93,7 @@ test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, sho
       __serverEnabled: () => true,
       __syncEnabled: () => true,
       __markNotesUnpushed: () => {},
+      __clearUnpushed: () => {},
       __refreshUnpushedBar: () => {},
       __adjustLocalPoints: () => {},
       __syncLogAdd: () => {},
@@ -103,6 +102,7 @@ test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, sho
       __saveGuardPanel: () => {},
       __noteSaveBanner: () => {},
       __refreshSaveStatus: () => {},
+      __pushState: () => pushSt,
       __saveReasonText: (e) => 'سبب:' + e,
       renderApp: () => { renderCount++; },
       NRC_isAdminNotesRole: (u) => !!u && (u.role === 'ADMIN' || u.role === 'AGENT'),
@@ -110,22 +110,36 @@ test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, sho
         const owner = n && n.createdBy != null ? String(n.createdBy).trim() : '';
         return owner ? owner !== String(teacher.id) : false;
       },
-      __syncPush: async () => {
-        pushCalls++;
-        if(opts.failWith){
-          return { ok: false, err: opts.failWith };
+      fetch: async (url, init) => {
+        assert.strictEqual(url, '/api/notes/GIRLS');
+        postCalls++;
+        if(opts.failStatus){
+          return {
+            ok: false,
+            status: opts.failStatus,
+            json: async () => ({ error: opts.failError || 'forbidden' }),
+          };
         }
         await new Promise(r => setTimeout(r, 20));
-        const mergedForPut = ctx.NRC_mergeNotes(visibleFromServer, localDb.notes);
-        const session = { user_id: teacher.id, role: teacher.role, school: 'GIRLS', name: teacher.name };
-        const afterSectionMerge = mergeSection(serverNotes, mergedForPut);
-        const afterOwners = NP.enforceNoteOwners(afterSectionMerge, session, serverNotes);
-        const delRights = NP.enforceNoteDeleteRights(afterOwners, session, serverNotes);
-        assert.deepStrictEqual(delRights.blocked, [], `${teacher.username} must not have notes blocked`);
-        serverNotes = delRights.notes;
-        return { ok: true, dropped: '' };
+        const body = JSON.parse(init.body);
+        const saved = [];
+        for(const raw of body.notes){
+          const norm = NP.normalizeNoteTypeAndPoints(raw);
+          const rec = { ...raw, type: norm.type, points: norm.points, createdBy: teacher.id, createdByRole: teacher.role };
+          const idx = serverNotes.findIndex(x => x.id === rec.id || (x.batchId && x.batchId === rec.batchId && x.studentId === rec.studentId));
+          if(idx >= 0) serverNotes[idx] = rec;
+          else serverNotes.push(rec);
+          saved.push(rec);
+        }
+        serverTs++;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, ts: serverTs, notes: saved }),
+        };
       },
-      setTimeout, Date, Math, Number, String, Array, Map, Object, Promise,
+      AbortController,
+      setTimeout, clearTimeout, Date, Math, Number, String, Array, Map, Object, Promise,
       alert: (m) => { throw new Error('Unexpected alert: ' + m); }
     };
     vm.createContext(ctx);
@@ -137,41 +151,41 @@ test('Teachers (Amal2 and another teacher) add notes, prevent double-submit, sho
     const p1 = ctx.addNote();
     assert.strictEqual(btnState.disabled, true, 'Save button must be disabled during in-flight save');
     let p2 = null;
-    if(opts.doubleClick){
-      // Second click while first save is in flight must be ignored
-      p2 = ctx.addNote();
-    }
+    if(opts.doubleClick) p2 = ctx.addNote();
     const r1 = await p1;
     if(p2) await p2;
 
     assert.strictEqual(btnState.disabled, false, 'Save button must be re-enabled after save completes');
     return {
-      res: r1, draft, statusEl, renderCount, pushCalls,
+      res: r1, draft, statusEl, formEl, renderCount, postCalls,
       savedForTeacher: NP.filterNotesForViewer(serverNotes, { role: teacher.role, user_id: teacher.id })
     };
   }
 
-  // 1. Amal2 adds a discipline note for ملاذ ناصر with rapid double-click -> only 1 note saved!
+  // 1. Amal2 adds a discipline note for ملاذ ناصر with rapid double-click -> 1 POST, 1 note saved!
   const res1 = await runClientAddNote(amal, 'stu-1', 'الانضباط', 'انضباط متميز', 'POSITIVE', { doubleClick: true });
   assert.strictEqual(res1.res.ok, true);
-  assert.strictEqual(res1.pushCalls, 1, 'Double-click must only trigger 1 server push');
-  assert.strictEqual(res1.renderCount, 1, 'renderApp must run after confirmed save');
-  assert.ok(res1.statusEl.textContent.includes('تم حفظ الملاحظة'), 'Inline success message must appear');
+  assert.strictEqual(res1.postCalls, 1, 'Double-click must only trigger 1 POST /api/notes/GIRLS');
+  assert.strictEqual(res1.renderCount, 1);
+  assert.strictEqual(res1.formEl.style.display, 'none');
+  assert.ok(res1.statusEl.textContent.includes('تم حفظ الملاحظة'));
   assert.strictEqual(res1.savedForTeacher.length, 1);
   assert.strictEqual(res1.savedForTeacher[0].createdBy, 'u-amal2');
 
-  // 2. Another teacher (Noura1) adds a negative note
+  // 2. Noura1 adds a negative note
   const res2 = await runClientAddNote(teacher2, 'stu-2', 'التأخر', 'تأخرت عن الحصة', 'NEGATIVE');
   assert.strictEqual(res2.res.ok, true);
   assert.strictEqual(res2.savedForTeacher.length, 1);
   assert.strictEqual(res2.savedForTeacher[0].createdBy, 'u-noura');
 
-  // 3. Simulated server failure -> must NOT claim success, keeps draft, re-enables button
-  const resFail = await runClientAddNote(amal, 'stu-1', 'المشاركة', 'مشاركة', 'POSITIVE', { failWith: '403' });
+  // 3. Simulated 403 change_password_first -> explicit error + code shown, draft preserved
+  const resFail = await runClientAddNote(amal, 'stu-1', 'المشاركة', 'مشاركة', 'POSITIVE', {
+    failStatus: 403, failError: 'change_password_first'
+  });
   assert.strictEqual(resFail.res.ok, false);
-  assert.ok(resFail.statusEl.textContent.includes('لم يُحفظ على الخادم'), 'Failure message must appear');
-  assert.ok(resFail.draft && resFail.draft.cid, 'Draft batchId must be preserved on failure');
+  assert.ok(resFail.statusEl.textContent.includes('403:change_password_first'));
+  assert.ok(resFail.draft && resFail.draft.cid);
 
-  // 4. Verify Admin sees all 3 active notes (legacy + 2 new)
+  // 4. Admin sees legacy + 2 new notes
   assert.strictEqual(NP.filterNotesForViewer(serverNotes, { role: 'ADMIN', user_id: 'u-admin' }).filter(n => !n.deleted).length, 3);
 });

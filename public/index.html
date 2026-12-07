@@ -13694,29 +13694,67 @@ async function addNote(){
       return { ok:true, localOnly:true, savedIds };
     }
 
-    // لا نجاح قبل تأكيد الخادم: ننتظر نتيجة __syncPush مباشرةً مع إعادة محاولة قصيرة عند التزامن
+    // إرسال مباشر وذري عبر POST /api/notes/:school دون تعارض مع المزامنة الكاملة
     __saveGuardWatch(school, 'note', __saveGuardOutcome);
     __noteSaveBanner('🔵 جارٍ حفظ الملاحظة على الخادم...', false);
     __refreshSaveStatus();
 
-    let res = null;
-    for(let tries = 0; tries < 10; tries++){
-      res = await __syncPush(school);
-      if(res && (res.ok || (!res.stale && res.err))) break;
-      await new Promise(r => setTimeout(r, 250));
+    const payloadNotes = (d.notes || []).filter(n => n && savedIds.includes(n.id));
+    let postRes = { ok: false, err: 'network:timeout' };
+    try{
+      const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 15000) : null;
+      let resp = null;
+      try{
+        resp = await fetch('/api/notes/' + school, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: payloadNotes }),
+          signal: ctrl ? ctrl.signal : undefined
+        });
+      } finally {
+        if(tid) clearTimeout(tid);
+      }
+      if(resp && resp.status === 401){
+        try{ __handleAuthError(resp); }catch(_){}
+        postRes = { ok: false, err: '401' };
+      } else if(resp && resp.ok){
+        const j = await resp.json().catch(() => null);
+        if(j && j.ok){
+          try{
+            const dNow = loadDB();
+            if(Array.isArray(j.notes) && j.notes.length){
+              dNow.notes = NRC_mergeNotes(dNow.notes || [], j.notes);
+            }
+            if(j.ts) dNow._ts = j.ts;
+            saveDB(dNow);
+            const st = __pushState(school);
+            st.lastOkAt = Date.now();
+            if(j.ts) st.lastOkTs = j.ts;
+            try{ __clearUnpushed(school); }catch(_){}
+          }catch(_){}
+          postRes = { ok: true, ts: j.ts };
+        } else {
+          postRes = { ok: false, err: (j && j.error) ? String(j.error) : '500:bad_json' };
+        }
+      } else if(resp){
+        const jErr = await resp.json().catch(() => null);
+        const errTag = (jErr && jErr.error) ? (resp.status + ':' + jErr.error) : String(resp.status);
+        postRes = { ok: false, err: errTag };
+      }
+    }catch(netErr){
+      postRes = { ok: false, err: 'network:' + ((netErr && netErr.name === 'AbortError') ? 'timeout' : ((netErr && netErr.message) || netErr)) };
     }
 
-    const droppedList = (res && res.dropped) ? String(res.dropped).split(',').map(s => s.trim()) : [];
-    const notesDropped = droppedList.includes('notes');
-    if(res && res.ok && !notesDropped){
+    if(postRes.ok){
       try{ __draftClear('note'); }catch(e){}
       try{
         const dEl = document.getElementById('nDescription'); if(dEl) dEl.value = '';
         const oEl = document.getElementById('nOther'); if(oEl) oEl.value = '';
         const fEl = document.getElementById('noteForm'); if(fEl) fEl.style.display = 'none';
       }catch(e){}
-      if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم حفظ الملاحظة على الخادم بنجاح.'; }
-      __noteSaveBanner('✅ تم حفظ الملاحظة على الخادم بنجاح.', false);
+      if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم حفظ الملاحظة في قاعدة البيانات بنجاح.'; }
+      __noteSaveBanner('✅ تم حفظ الملاحظة في قاعدة البيانات بنجاح.', false);
       try{ __saveGuardPanel({ show:false }); }catch(e){}
       try{ noteType = 'POSITIVE'; }catch(e){}
       try{ renderApp(); }catch(e){}
@@ -13724,8 +13762,8 @@ async function addNote(){
       return { ok:true, savedIds };
     }
 
-    const errCode = notesDropped ? '403' : ((res && res.err) || 'network:timeout');
-    const reason = __saveReasonText(errCode);
+    const errCode = postRes.err || 'unknown';
+    const reason = __saveReasonText(errCode) + ' (' + errCode + ')';
     if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ لم يُحفظ على الخادم: ' + reason; }
     __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة على الخادم: ' + reason, true);
     try{ __saveGuardOutcome({ ok:false, err:errCode }, 'note'); }catch(e){}
@@ -20454,7 +20492,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=215', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=216', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
