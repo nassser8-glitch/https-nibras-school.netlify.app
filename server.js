@@ -2976,15 +2976,13 @@ app.put('/api/db/:school', requireAuth, (req, res) => {
         const cur = unameMap0.has(u.id) ? String(unameMap0.get(u.id) || '').trim().toLowerCase() : '';
         if (want && want !== cur) wantedNames.push({ id: u.id, username: want });
       }
-      if (['ADMIN', 'AGENT'].includes(req.session.role)) {
-        for (const w of wantedNames) {
-          try {
-            await db.updateUserIdentity(w.id, { username: w.username });
-            console.log('[username-apply]', school, 'طلب تصحيح اسم مستخدم →', w.username, '|', req.session.user_id);
-          } catch (e) {
-            console.warn('[username-apply] فشل', w.id, e.message);
-            return res.status(409).json({ error: 'username_taken', username: w.username });
-          }
+      for (const w of wantedNames) {
+        try {
+          await db.updateUserIdentity(w.id, { username: w.username });
+          console.log('[username-apply]', school, 'طلب تصحيح اسم مستخدم →', w.username, '|', req.session.user_id);
+        } catch (e) {
+          console.warn('[username-apply] فشل', w.id, e.message);
+          return res.status(409).json({ error: 'username_taken', username: w.username });
         }
       }
       const unameMap = wantedNames.length ? await db.usernamesByIds([...uidSet]) : unameMap0;
@@ -3298,80 +3296,6 @@ app.post('/api/notes/claim/decide', requireAuth, async (req, res) => {
       'بواسطة', req.session.user_id);
     res.json({ ok: true, approved: !!r.value && r.value.approved, noteId: String(noteId) });
   } catch (e) { fail(res)(e); }
-});
-
-app.post('/api/notes/:school', requireAuth, async (req, res) => {
-  const school = String(req.params.school || '').toUpperCase();
-  if (!db.SCHOOLS.includes(school)) return res.status(400).json({ error: 'bad_school' });
-  if (!schoolAccess(req.session, school)) return res.status(403).json({ error: 'forbidden' });
-  if (req.session.first_login) return res.status(403).json({ error: 'change_password_first' });
-  if (!SECTION_RULES.notes.includes(req.session.role)) return res.status(403).json({ error: 'forbidden' });
-
-  const incoming = Array.isArray(req.body && req.body.notes) ? req.body.notes : [];
-  if (!incoming.length) return res.status(400).json({ error: 'empty_notes' });
-
-  try {
-    const uidStr = String(req.session.user_id);
-    const r = await db.mutateSchoolData(school, (data) => {
-      if (!Array.isArray(data.notes)) data.notes = [];
-      const saved = [];
-      for (const raw of incoming) {
-        if (!raw || typeof raw !== 'object' || !raw.studentId || !raw.category) continue;
-        const norm = notePrivacy.normalizeNoteTypeAndPoints({
-          type: raw.type,
-          category: String(raw.category).trim(),
-          points: raw.points,
-        });
-        const idStr = raw.id != null ? String(raw.id) : ('n_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
-        const batchStr = raw.batchId != null ? String(raw.batchId).trim() : '';
-        const sidStr = String(raw.studentId);
-        let existing = data.notes.find(x => x && !x.deleted && (
-          String(x.id) === idStr ||
-          (batchStr && x.batchId && String(x.batchId).trim() === batchStr && String(x.studentId) === sidStr)
-        ));
-        if (existing) {
-          if (String(existing.createdBy || '') !== uidStr && !notePrivacy.isPrivilegedNotesRole(req.session.role)) {
-            continue;
-          }
-          existing.category = norm.category;
-          existing.description = raw.description != null ? String(raw.description).trim() : '';
-          existing.type = norm.type;
-          existing.points = norm.points;
-          existing.updatedAt = new Date().toISOString();
-          saved.push(existing);
-        } else {
-          const rec = {
-            id: idStr,
-            studentId: sidStr,
-            studentNo: raw.studentNo != null ? String(raw.studentNo) : '',
-            studentName: raw.studentName != null ? String(raw.studentName) : '',
-            type: norm.type,
-            category: norm.category,
-            description: raw.description != null ? String(raw.description).trim() : '',
-            points: norm.points,
-            createdBy: uidStr,
-            createdByName: req.session.name || (raw.createdByName != null ? String(raw.createdByName) : ''),
-            createdByRole: req.session.role,
-            createdAt: raw.createdAt ? String(raw.createdAt) : new Date().toISOString(),
-            batchId: batchStr || undefined,
-          };
-          data.notes.push(rec);
-          saved.push(rec);
-        }
-      }
-      if (!saved.length) return { changed: false, value: 'invalid_notes' };
-      return { changed: true, value: saved };
-    });
-    if (!r.written) {
-      console.warn('[notes-post] rejected', school, req.session.user_id, r.reason || r.value);
-      return res.status(400).json({ error: typeof r.value === 'string' ? r.value : 'save_failed' });
-    }
-    console.log('[notes-post]', school, '| saved:', r.value.length, '| by:', req.session.user_id, '(' + req.session.role + ')', '| ts=' + r.ts);
-    res.json({ ok: true, ts: r.ts, notes: r.value });
-  } catch (e) {
-    console.error('[notes-post] error:', e && e.message ? e.message : e);
-    fail(res)(e);
-  }
 });
 
 /* ===== إشعار التحويل: المستلِم من جدول الحسابات، لا من نسخة الجهاز =====
