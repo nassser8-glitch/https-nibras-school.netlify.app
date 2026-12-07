@@ -13415,7 +13415,7 @@ function __saveReasonText(err){
   if(e.indexOf('429') === 0) return __SAVE_REASON.rate;
   if(e.indexOf('400') === 0) return __SAVE_REASON.bad;
   if(/^5\d\d/.test(e)) return __SAVE_REASON.server;
-  return __SAVE_REASON.unknown;
+  return (e === 'unknown') ? __SAVE_REASON.unknown : (__SAVE_REASON.unknown + ' (' + e + ')');
 }
 const __SAVE_LABEL = {
   'note':            { ok:'✅ تم حفظ الملاحظة على الخادم بنجاح.',   mid:'🔵 جارٍ حفظ الملاحظة على الخادم...',   noun:'ملاحظتك' },
@@ -13494,11 +13494,49 @@ function __saveGuardCopy(){
     __noteSaveBanner('📋 نُسخ النص إلى الحافظة.', false);
   }catch(e){}
 }
-function __saveGuardRetry(kind){
+async function __saveGuardRetry(kind){
   try{ __saveGuardDismiss(); }catch(e){}
   const school = getActiveSchool();
   if(!school || !__serverEnabled() || !__syncEnabled()) return;
   __noteSaveBanner((__SAVE_LABEL[kind] || {}).mid || '🔵 جارٍ إعادة الحفظ على الخادم...', false);
+  if(kind === 'note'){
+    try{
+      const d = loadDB();
+      const unp = typeof __unpushedIds === 'function' ? __unpushedIds(school) : [];
+      const dr = __draftGet('note') || {};
+      const toSend = (d.notes || []).filter(n => n && !n.deleted && (
+        unp.includes(n.id) || (dr.cid && n.batchId === dr.cid)
+      ));
+      if(toSend.length){
+        const resp = await fetch('/api/notes/' + school, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes: toSend })
+        });
+        if(resp.status === 401){ try{ __handleAuthError(resp); }catch(_){} __saveGuardOutcome({ ok:false, err:'401' }, 'note'); return; }
+        const j = await resp.json().catch(() => null);
+        if(resp.ok && j && j.ok){
+          const dNow = loadDB();
+          if(Array.isArray(j.notes) && j.notes.length) dNow.notes = NRC_mergeNotes(dNow.notes || [], j.notes);
+          if(j.ts) dNow._ts = j.ts;
+          saveDB(dNow);
+          const st = __pushState(school);
+          st.lastOkAt = Date.now();
+          if(j.ts) st.lastOkTs = j.ts;
+          try{ __clearUnpushed(school); }catch(_){}
+          try{ localStorage.removeItem('nibras_' + school + '_pending_v1'); }catch(_){}
+          __saveGuardOutcome({ ok:true }, 'note');
+          return;
+        }
+        const errTag = (j && j.error) ? (resp.status + ':' + j.error) : String(resp.status);
+        __saveGuardOutcome({ ok:false, err:errTag }, 'note');
+        return;
+      }
+    }catch(e){
+      __saveGuardOutcome({ ok:false, err:'network:' + ((e && e.message) || e) }, 'note');
+      return;
+    }
+  }
   __saveGuardWatch(school, kind, __saveGuardOutcome);
   __refreshSaveStatus();
   try{ __syncPush(school); }catch(e){}
@@ -13732,6 +13770,7 @@ async function addNote(){
             st.lastOkAt = Date.now();
             if(j.ts) st.lastOkTs = j.ts;
             try{ __clearUnpushed(school); }catch(_){}
+            try{ localStorage.removeItem('nibras_' + school + '_pending_v1'); }catch(_){}
           }catch(_){}
           postRes = { ok: true, ts: j.ts };
         } else {
@@ -20492,7 +20531,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=216', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=217', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
