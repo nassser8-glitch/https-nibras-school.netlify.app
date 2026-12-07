@@ -13247,7 +13247,10 @@ function renderNotes(){
     <input id="nOther" class="input" style="display:none;margin-bottom:12px" placeholder="✍ اكتب المخالفة / الملاحظة هنا..." data-tip="اكتب وصفًا للمخالفة/الملاحظة إذا اخترت فئة (أخرى) من القائمة" />
     <div id="nFreeHint" class="card mb" style="display:none;background:#fffbeb;border:1px solid #fde68a;padding:10px;font-size:13px">✍️ اكتب تعليقك الحر في خانة الوصف أدناه</div>
     <textarea id="nDescription" class="input" rows="3" placeholder="وصف الملاحظة (اختياري للخيارات الجاهزة، مطلوب لتحرير)" style="margin-bottom:12px" data-tip="وصف تفصيلي اختياري للملاحظة — يُضاف كتعليق توضيحي على السجل"></textarea>
-    <button class="btn-primary" onclick="addNote()">حفظ</button>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <button type="button" id="btnSaveNote" class="btn-primary" onclick="addNote()">حفظ</button>
+      <span id="noteFormStatus" style="font-size:13px;font-weight:700"></span>
+    </div>
   </div>`}
   <div class="card table-card">
     <table class="data-table"><thead><tr><th>الطالب</th><th>النوع</th><th>الفئة</th><th>الوصف</th><th>بواسطة</th><th>التاريخ</th><th>النقاط</th><th></th></tr></thead>
@@ -13608,7 +13611,7 @@ try{
   }
 }catch(e){}
 
-function addNote(){
+async function addNote(){
   const ids = getCheckedStudentIds('n');
   let category = document.getElementById('nCategory').value;
   const description = document.getElementById('nDescription').value.trim();
@@ -13621,6 +13624,10 @@ function addNote(){
   if(category === 'تحرير' && !description){ alert('اكتب تعليقك في خانة الوصف'); return; }
   if(savingNote) return;
   savingNote = true;
+  const saveBtn = document.getElementById('btnSaveNote');
+  const statusEl = document.getElementById('noteFormStatus');
+  if(saveBtn){ saveBtn.disabled = true; saveBtn.textContent = 'جارٍ الحفظ...'; }
+  if(statusEl){ statusEl.style.color = '#1d4ed8'; statusEl.textContent = '🔵 جارٍ حفظ الملاحظة على الخادم...'; }
   try {
     const d = loadDB();
     // اشتقاق نوع الملاحظة من الفئة المختارة تلقائياً حتى لا يحدث خلل بأن تكون
@@ -13659,23 +13666,62 @@ function addNote(){
     saveDB(d);
     // مسودة محلية تحفظ نصّ المعلمة حتى تأكيد الخادم (لا تُمسح إلا عند النجاح)
     __draftSet('note', { cid: batchId, category, description });
+    const school = getActiveSchool();
+    const syncActive = __serverEnabled() && __syncEnabled() && !!school;
     try{
-      if(__serverEnabled() && __syncEnabled()){
-        __markNotesUnpushed(getActiveSchool(), savedIds);
+      if(syncActive){
+        __markNotesUnpushed(school, savedIds);
         setTimeout(__refreshUnpushedBar, 0);
       }
     }catch(e){}
     // الرصيد على الشاشة محدَّث فوراً للطالبات الجديدات فقط (لا نضيف مرتين عند
     // إعادة الإرسال)، لأن أرصدة الخادم لم تصل بعد.
     newSids.forEach(sid => __adjustLocalPoints(sid, points));
-    __syncLogAdd({ ev:'note-saved', school:getActiveSchool(), batch:batchId, count:ids.length, type:effType, cat:category, by:createdById, byName:(currentUser()||{}).name || '?' });
-    // لا نجاح قبل تأكيد الخادم: نعلّق المراقب ونطلب الرفع الفوري، والمؤشر يعكس الحالة.
-    __saveGuardWatch(getActiveSchool(), 'note', __saveGuardOutcome);
+    __syncLogAdd({ ev:'note-saved', school, batch:batchId, count:ids.length, type:effType, cat:category, by:createdById, byName:(currentUser()||{}).name || '?' });
+
+    if(!syncActive){
+      try{ __draftClear('note'); }catch(e){}
+      __noteSaveBanner('✅ تم حفظ الملاحظة محلياً.', false);
+      try{ noteType = 'POSITIVE'; }catch(e){}
+      try{ renderApp(); }catch(e){}
+      return { ok:true, localOnly:true, savedIds };
+    }
+
+    // لا نجاح قبل تأكيد الخادم: ننتظر نتيجة __syncPush مباشرةً مع إعادة محاولة قصيرة عند التزامن
+    __saveGuardWatch(school, 'note', __saveGuardOutcome);
     __noteSaveBanner('🔵 جارٍ حفظ الملاحظة على الخادم...', false);
     __refreshSaveStatus();
-    __syncSchedule(getActiveSchool(), 0);
+
+    let res = null;
+    for(let tries = 0; tries < 3; tries++){
+      res = await __syncPush(school);
+      if(res && (res.ok || (!res.stale && res.err))) break;
+      await new Promise(r => setTimeout(r, 250));
+    }
+
+    const droppedList = (res && res.dropped) ? String(res.dropped).split(',').map(s => s.trim()) : [];
+    const notesDropped = droppedList.includes('notes');
+    if(res && res.ok && !notesDropped){
+      try{ __draftClear('note'); }catch(e){}
+      if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم حفظ الملاحظة على الخادم بنجاح.'; }
+      __noteSaveBanner('✅ تم حفظ الملاحظة على الخادم بنجاح.', false);
+      try{ __saveGuardPanel({ show:false }); }catch(e){}
+      try{ noteType = 'POSITIVE'; }catch(e){}
+      try{ renderApp(); }catch(e){}
+      try{ setTimeout(__refreshSaveStatus, 0); }catch(e){}
+      return { ok:true, savedIds };
+    }
+
+    const errCode = notesDropped ? '403' : ((res && res.err) || 'unknown');
+    const reason = __saveReasonText(errCode);
+    if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ لم يُحفظ على الخادم: ' + reason; }
+    __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة على الخادم: ' + reason, true);
+    try{ __saveGuardOutcome({ ok:false, err:errCode }, 'note'); }catch(e){}
+    return { ok:false, err:errCode, savedIds };
   } finally {
     savingNote = false;
+    const btnNow = document.getElementById('btnSaveNote');
+    if(btnNow){ btnNow.disabled = false; btnNow.textContent = 'حفظ'; }
   }
 }
 
@@ -20390,7 +20436,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=213', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=214', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
