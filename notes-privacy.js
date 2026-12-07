@@ -84,6 +84,39 @@ function filterNotesForViewer(notes, session) {
  * شرط «لا يُعدّ الوكيل مالكاً لمجرد قدرته على القراءة» محفوظ لأن الدفع نفسه
  * هو ما يولّد createdBy.
  */
+function isLegacyOrImportedNote(n, session) {
+  if (!n || typeof n !== 'object') return false;
+  if (n.legacy === true || n.imported === true || !!n.importedAt || !!n.migrated) return true;
+  const me = session && session.user_id ? String(session.user_id) : '';
+  const owner = noteOwnerId(n);
+  if (!owner && n.batchId) return true;
+  if (!owner && n.createdByName && session && session.name && String(n.createdByName).trim() !== String(session.name).trim()) {
+    return true;
+  }
+  if (n.createdAt) {
+    const t = Date.parse(n.createdAt);
+    if (Number.isFinite(t) && (Date.now() - t) > 48 * 60 * 60 * 1000) {
+      if (!owner || (me && owner !== me)) return true;
+    }
+  }
+  return false;
+}
+function normalizeNoteTypeAndPoints(note) {
+  if (!note || typeof note !== 'object') return note;
+  const cat = String(note.category || '').trim();
+  let effType = note.type === 'NEGATIVE' ? 'NEGATIVE' : (note.type === 'POSITIVE' ? 'POSITIVE' : null);
+  if (cat && cat !== 'أخرى' && cat !== 'تحرير' && NOTE_POINTS_MAP[cat] != null) {
+    effType = NOTE_POINTS_MAP[cat] >= 0 ? 'POSITIVE' : 'NEGATIVE';
+  }
+  if (!effType) effType = (typeof note.points === 'number' && note.points < 0) ? 'NEGATIVE' : 'POSITIVE';
+  let pts = (typeof note.points === 'number' && Number.isFinite(note.points)) ? note.points : notePoints(effType, cat);
+  if (effType === 'NEGATIVE' && pts > 0) {
+    pts = (cat && cat !== 'أخرى' && cat !== 'تحرير' && NOTE_POINTS_MAP[cat] < 0) ? NOTE_POINTS_MAP[cat] : -Math.abs(pts);
+  } else if (effType === 'POSITIVE' && pts < 0) {
+    pts = (cat && cat !== 'أخرى' && cat !== 'تحرير' && NOTE_POINTS_MAP[cat] > 0) ? NOTE_POINTS_MAP[cat] : Math.abs(pts);
+  }
+  return Object.assign({}, note, { type: effType, points: pts });
+}
 function enforceNoteOwners(incomingNotes, session, serverNotes) {
   if (!Array.isArray(incomingNotes)) return incomingNotes;
   if (!session || !session.user_id) return incomingNotes;
@@ -98,9 +131,17 @@ function enforceNoteOwners(incomingNotes, session, serverNotes) {
     if (!n || typeof n !== 'object') { out.push(n); continue; }
     const server = n.id != null ? serverById.get(String(n.id)) : null;
     if (!server) {
-      // ملاحظة جديدة: المالك من الجلسة، وأي ownerId/createdBy من العميل يُتجاهل.
-      const fresh = Object.assign({}, n);
-      fresh.createdBy = me;
+      // ملاحظة جديدة فعلياً: المالك من الجلسة.
+      // أما الملاحظات القديمة/المستوردة أو المزامنة من تخزين قديم فلا تُنسب تلقائياً
+      // للمستخدم الحالي؛ نُبقي مالكها الموثق أو نتركها غير مملوكة.
+      const fresh = normalizeNoteTypeAndPoints(Object.assign({}, n));
+      if (isLegacyOrImportedNote(n, session)) {
+        const origOwner = noteOwnerId(n);
+        if (origOwner) fresh.createdBy = origOwner;
+        else delete fresh.createdBy;
+      } else {
+        fresh.createdBy = me;
+      }
       delete fresh.ownerId;
       // ownershipClaims لا تُكتب من أي جهاز: المطالبة مسار خاص يُسجّلها الخادم
       // في requestNoteClaim. لو تركناها تصل من العميل لسجّل عميلٌ طلباً باسم
@@ -331,7 +372,8 @@ function computePointsTotals(data, cutDate) {
 
   for (const n of notes) {
     if (!n || n.deleted) continue;
-    const pts = (typeof n.points === 'number') ? n.points : notePoints(n.type, n.category);
+    let pts = (typeof n.points === 'number' && Number.isFinite(n.points)) ? n.points : notePoints(n.type, n.category);
+    if (n.type === 'NEGATIVE' && pts > 0) pts = -Math.abs(pts);
     if (!pts) continue;
     items.push({
       studentId: n.studentId, type: n.type, category: n.category, points: pts,
@@ -465,6 +507,8 @@ module.exports = {
   noteOwnerId,
   canReadNote,
   filterNotesForViewer,
+  isLegacyOrImportedNote,
+  normalizeNoteTypeAndPoints,
   enforceNoteOwners,
   canDeleteNote,
   enforceNoteDeleteRights,
