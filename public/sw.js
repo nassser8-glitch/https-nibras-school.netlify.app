@@ -1,10 +1,12 @@
 ﻿/* نبراس — Service Worker للتثبيت والعمل دون اتصال */
-const CACHE_NAME = 'nibras-v221';
+const CACHE_NAME = 'nibras-v222';
 const CORE_ASSETS = [
   './',
   './index.html',
   './toolbar.css?v=7',
   './toolbar.js?v=8',
+  './bulk-students-tool.js?v=bulk-girls-1',
+  './teacher-batch-tool.js?v=teacher-batch-girls-1',
   './manifest.webmanifest',
   './apple-touch-icon.png',
   './icon-180.png',

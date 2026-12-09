@@ -4061,6 +4061,8 @@ function seesAllClasses(u){ return u && (u.role === 'ADMIN' || u.role === 'AGENT
 // ووكيلة الشؤون المدرسية (SCHOOL_AGENT) —Gravida يُسجّل حقول حضور المعلمات فقط
 // على الخادم (absences/markedLate) دون حقول الحساب الحسّاسة.
 function canManageTeachers(u){ return u && (u.role === 'ADMIN' || u.role === 'AGENT' || u.role === 'SCHOOL_AGENT'); }
+function canAssignTeachers(u){ return !!u && (u.role === 'ADMIN' || u.role === 'AGENT' || u.role === 'SCHOOL_AGENT' || u.role === 'ADMINISTRATIVE'); }
+function canAssignSubjects(u){ return canAssignTeachers(u); }
 // من يُسمح له بتسجيل الغياب/التأخر لأيام دراسية سابقة: المدير (ADMIN)، الوكيل (AGENT)،
 // والإداري «عبدالله فيصل» (ADMINISTRATIVE — بنين)، ووكيل الشؤون المدرسية (SCHOOL_AGENT)
 function canRecordPastAttendance(u){ return u && (u.role === 'ADMIN' || u.role === 'AGENT' || u.role === 'SCHOOL_AGENT' || u.id === 'id_6ef8036cc7f4c692'); }
@@ -14701,6 +14703,7 @@ function renderUsers(){
     <div class="btn-group">
       <button class="btn-secondary" onclick="downloadTeacherTemplate()">⬇ تنزيل القالب</button>
       <label class="btn-secondary file-btn">📥 استيراد Excel<input type="file" accept=".xlsx,.xls" style="display:none" onchange="importTeachers(event)"/></label>
+      <button class="btn-secondary" onclick="document.getElementById('teacherBatchJsonInput').click()">📥 إضافة المعلمات دفعة واحدة</button><input id="teacherBatchJsonInput" type="file" accept=".json,.xlsx,.xls,application/json" style="display:none" onchange="importTeachersBatchJson(event)"/>
       <button class="btn-secondary" onclick="exportCredentials()">📤 تصدير بيانات الدخول</button>
       <button class="btn-secondary" onclick="activateAllTeachersApi()" title="تطبيق «مفعّلة» على كل المعلمات الظاهرة اعتماداً على أسمائها في هذه القائمة، وتعطيل حساب أي معلمة محذوفة لا تظهر هنا">⚡ تفعيل كل المعلمات</button>
       <button class="btn-primary" onclick="toggleEl('userForm')">+ إضافة ${tl('معلم')}</button>
@@ -20646,7 +20649,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=221', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=222', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
@@ -20755,6 +20758,8 @@ function maybeShowInstallHint(force){
 }
 setTimeout(function(){ maybeShowInstallHint(false); }, 1200);
 </script>
+<script src="/bulk-students-tool.js?v=bulk-girls-1"></script>
+<script src="/teacher-batch-tool.js?v=teacher-batch-girls-1"></script>
 </body>
 </html>
 
