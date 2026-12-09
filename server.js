@@ -4478,6 +4478,199 @@ app.get(['/verify-email', '/verify-email.html'], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(ROOT, 'verify-email.html'));
 });
+app.post('/api/auth/admin/bulk-create-teachers', requireAuth, (req, res) => {
+  (async () => {
+    if (rateLimit('bulkCreateTeachers', 5, 15 * 60 * 1000, req)) {
+      return res.status(429).json({ error: 'rate_limited' });
+    }
+
+    const school = db.SCHOOLS[0]; // GIRLS فقط؛ لا نقبل تحديد القسم من جسم الطلب.
+    if (!canManageUsers(req.session, school)) {
+      return res.status(403).json({ error: 'forbidden' });
+    }
+
+    const rows = req.body && (req.body.teachers || req.body.rows);
+    if (!Array.isArray(rows) || rows.length < 1 || rows.length > 200) {
+      return res.status(400).json({ error: 'invalid_batch_size', max: 200 });
+    }
+
+    const normTeacherName = (value) => String(value || '')
+      .normalize('NFKC')
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+      .replace(/[إأآٱ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .replace(/ة/g, 'ه')
+      .toLowerCase()
+      .replace(/[^\u0600-\u06FFa-z0-9]/g, '');
+
+    const roleOf = (row) => String(
+      row.role || row.category || row['الفئة'] || row['الدور'] || ''
+    ).trim();
+    const isClearlyNotTeacher = (roleValue) => {
+      const raw = String(roleValue || '').trim();
+      if (!raw) return false;
+      const upper = raw.toUpperCase();
+      if (upper === 'TEACHER' || raw === 'معلم' || raw === 'معلّم' || raw === 'معلمة' || raw === 'معلّمة' || raw === 'معلمة بنات') return false;
+      if (/ADMIN|AGENT|COUNSELOR|STUDENT|SCHOOL_AGENT|إدار|وكيل|موجه|طالب|مدير|محاسب/i.test(raw)) return true;
+      return true;
+    };
+    const validEmail = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(value || '').trim());
+
+    let existingUsers = [];
+    try { existingUsers = await db.listUsers(school); } catch (_) {}
+    const existingTeacherNames = new Set((existingUsers || [])
+      .filter(u => u && String(u.role || '').toUpperCase() === 'TEACHER')
+      .map(u => normTeacherName(u.name)));
+    const seenNames = new Set();
+    const results = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] && typeof rows[i] === 'object' ? rows[i] : {};
+      const name = String(row.name || row.fullName || row['الاسم'] || row['الاسم الكامل'] || row['اسم'] || '').trim();
+      const preferredUsername = String(row.username || row.userName || row['اسم المستخدم'] || row['اسم المستخدم (اختياري)'] || '').trim();
+      const password = String(row.password || row.plain_password || row['الرقم السري'] || row['كلمة المرور'] || '').trim();
+      const roleValue = roleOf(row);
+      const normalizedName = normTeacherName(name);
+
+      if (!name) {
+        results.push({ name: '', username: preferredUsername, status: 'failed', reason: 'missing_name' });
+        continue;
+      }
+      if (isClearlyNotTeacher(roleValue)) {
+        results.push({ name, username: preferredUsername, status: 'skipped', reason: 'not_teacher_role' });
+        continue;
+      }
+      if (existingTeacherNames.has(normalizedName) || seenNames.has(normalizedName)) {
+        results.push({ name, username: preferredUsername, status: 'skipped', reason: 'teacher_exists' });
+        continue;
+      }
+      if (!PASSWORD_RE.test(password)) {
+        results.push({ name, username: preferredUsername, status: 'failed', reason: 'invalid_password_policy' });
+        continue;
+      }
+      if (preferredUsername && !/^[A-Za-z0-9._-]{3,32}$/.test(preferredUsername)) {
+        results.push({ name, username: preferredUsername, status: 'failed', reason: 'invalid_username' });
+        continue;
+      }
+
+      try {
+        const username = await db.generateUsername(name, preferredUsername || name);
+        if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+          results.push({ name, username, status: 'failed', reason: 'invalid_username' });
+          continue;
+        }
+        const emailFromFile = String(row.email || row.emailAddress || row['البريد الإلكتروني'] || '').trim().toLowerCase();
+        const email = validEmail(emailFromFile) ? emailFromFile : null;
+        const id = 'id_' + crypto.randomBytes(8).toString('hex');
+        const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+
+        await db.insertUser({
+          id,
+          school,
+          name,
+          email,
+          username,
+          password_hash: passwordHash,
+          plain_password: password,
+          role: 'TEACHER',
+          active: true,
+          first_login: true,
+          granted: true,
+          data: {},
+        });
+
+        const createdUser = await db.userById(id);
+        if (!createdUser) throw new Error('created_user_missing');
+        await appendSchoolUser(school, sendUser(createdUser, null, 'ADMIN'));
+
+        existingTeacherNames.add(normalizedName);
+        seenNames.add(normalizedName);
+        results.push({
+          name: createdUser.name,
+          username: createdUser.username,
+          password,
+          email: createdUser.email || '',
+          status: 'created',
+        });
+      } catch (error) {
+        const code = String(error && (error.code || error.message) || '');
+        const reason = code.includes('username') || code.includes('23505')
+          ? 'username_exists'
+          : 'creation_failed';
+        results.push({ name, username: preferredUsername, status: 'failed', reason });
+      }
+    }
+
+    const created = results.filter(r => r.status === 'created').length;
+    const skipped = results.filter(r => r.status === 'skipped').length;
+    const failed = results.filter(r => r.status === 'failed').length;
+    return res.json({ ok: true, total: results.length, created, skipped, failed, results });
+  })().catch(error => fail(res)(error));
+});
+
+app.post('/api/auth/admin/bulk-create-students', requireAuth, (req, res) => {
+  (async () => {
+    if (rateLimit('bulkCreateStudents', 3, 15 * 60 * 1000, req)) {
+      return res.status(429).json({ error: 'rate_limited' });
+    }
+
+    const sessionSchool = String(req.session && req.session.school || '').toUpperCase();
+    if (sessionSchool !== 'GIRLS') return res.status(403).json({ error: 'girls_only' });
+    if (!canManageUsers(req.session, 'GIRLS')) return res.status(403).json({ error: 'forbidden' });
+
+    const rows = req.body && req.body.students;
+    if (!Array.isArray(rows) || rows.length < 1 || rows.length > 200) {
+      return res.status(400).json({ error: 'invalid_batch_size', max: 200 });
+    }
+
+    const results = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] || {};
+      const name = String(row.name || row.fullName || '').trim();
+      const studentNo = String(row.studentNo || '').trim();
+      const username = String(row.username || '').trim().toLowerCase();
+      const password = String(row.password || '');
+      const classId = String(row.classId || '').trim();
+      const grade = String(row.grade || '').trim();
+      const guardianPhone = String(row.guardianPhone || '').trim();
+
+      if (!name || !studentNo || !username || !classId || !grade || !PASSWORD_RE.test(password)) {
+        results.push({ name, grade, username, status: 'failed', reason: 'invalid_fields_or_password_policy' });
+        continue;
+      }
+      if (!/^[a-z0-9._-]{3,40}$/.test(username)) {
+        results.push({ name, grade, username, status: 'failed', reason: 'invalid_username' });
+        continue;
+      }
+
+      try {
+        const id = require('crypto').randomUUID();
+        const hash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+        const created = await db.createStudentAccountAndRecord({
+          id, school: 'GIRLS', name, username, password, passwordHash: hash,
+          email: null,
+          student: {
+            fullName: name, studentNo, classId, guardianName: '', guardianPhone,
+            active: true, joinedAt: Date.now()
+          }
+        });
+        results.push({ name, grade, username, status: 'created', studentId: created && created.id ? created.id : id });
+      } catch (error) {
+        const code = String(error && (error.code || error.message) || '');
+        const reason = code.includes('username_exists') ? 'username_exists' :
+          code.includes('duplicate_student') ? 'duplicate_student' :
+          code.includes('student_number_exists') ? 'student_number_exists' : 'creation_failed';
+        results.push({ name, grade, username, status: 'skipped', reason });
+      }
+    }
+
+    const created = results.filter(r => r.status === 'created').length;
+    const skipped = results.filter(r => r.status === 'skipped').length;
+    const failed = results.filter(r => r.status === 'failed').length;
+    return res.json({ ok: true, total: results.length, created, skipped, failed, results });
+  })().catch(error => fail(res)(error));
+});
+
 app.use(express.static(ROOT, { index: 'index.html', fallthrough: true, etag: true, maxAge: 0 }));
 
 /* ===== الأنشطة والفعاليات — API مخصص (حفظ واسترجاع من قاعدة البيانات) ===== */
