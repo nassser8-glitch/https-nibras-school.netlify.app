@@ -2060,6 +2060,11 @@ async function __getSchoolSettings(school, force){
     const j = await resp.json();
     const data = (j && j.data) ? j.data : {};
     __schoolSettingsCache[school] = data;
+    try{
+      if(data.academicStart){
+        localStorage.setItem('nibras_' + school + '_academic_start_v1', String(data.academicStart).slice(0, 10));
+      }
+    }catch(_){}
     return data;
   }catch(e){ return {}; }
 }
@@ -3537,7 +3542,7 @@ async function syncPullAll(){
     return;
   }
   await Promise.all(schools.map(s => __syncPull(s)));
-  await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s)));
+  await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s, true)));
   try { await __activitiesLoad(getActiveSchool()); } catch(e) {}
   try { await __starOfWeekLoad(getActiveSchool()); } catch(e) {}
   // عرض الإشعارات الجديدة فور وصولها دون انتظار تحديث يدوي للصفحة
@@ -4885,7 +4890,7 @@ async function handleLogin(){
         await syncPullAll();
         const u = currentUser();
         const schools = u && u.role === 'ADMIN' ? ['GIRLS'] : [u && u.school];
-        await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s)));
+        await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s, true)));
       }
       location.hash = '#/';
       renderApp();
@@ -10462,7 +10467,7 @@ function openRoleInbox(uid, school){
       const ss = studentIdsOf(t).map(id => d.students.find(st => st.id === id)).filter(Boolean);
       const nameCell = ss.length ? ss.map(s => studentNameLink(s, s ? (studentPointsMap()[s.id] || 0) : undefined)).join('<br>') : '<span class="muted">—</span>';
       return `<tr>
-        <td style="font-weight:600">${schoolBadge(school)}${nameCell}</td>
+        <td style="font-weight:600">${nameCell}</td>
         <td>${targetLabel(t.target)}</td>
         <td style="color:${priorityColor[t.priority]};font-weight:600">${priorityLabels[t.priority]}</td>
         <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.reason)}</td>
@@ -10507,10 +10512,9 @@ function showPendingTransfers(){
     recs.map(({ t, school, d }) => {
       const ss = studentIdsOf(t).map(id => d.students.find(st => st.id === id)).filter(Boolean);
       const cls = (ss[0]?.classId) ? d.classes.find(c => c.id === ss[0].classId) : null;
-      const badge = isAdmin ? `<span class="badge badge-girls" style="margin-left:6px">${campusLabels[school] || school}</span>` : '';
       const nameCell = ss.length ? ss.map(s => studentNameLink(s, s ? (studentPointsMap()[s.id] || 0) : undefined)).join('<br>') : '<span class="muted">—</span>';
       return `<tr>
-        <td style="font-weight:600">${badge}${nameCell}</td>
+        <td style="font-weight:600">${nameCell}</td>
         <td>${cls ? escapeHtml(classLabel(cls)) : '—'}</td>
         <td>${targetLabel(t.target)}</td>
         <td style="color:${priorityColor[t.priority]};font-weight:600">${priorityLabels[t.priority]}</td>
@@ -14220,7 +14224,7 @@ function renderTransfers(){
       const ss = studentIdsOf(t).map(id => d.students.find(st => st.id === id)).filter(Boolean);
       const nameCell = ss.length ? ss.map(s => studentNameLink(s, s ? (pts[s.id] || 0) : undefined)).join('<br>') : '<span class="muted">—</span>';
       return `<tr>
-        <td style="font-weight:600">${isAdmin ? schoolBadge(school) : ''}${nameCell}</td>
+        <td style="font-weight:600">${nameCell}</td>
         <td>${targetLabel(t.target)}</td>
         <td style="color:${priorityColor[t.priority]};font-weight:600">${priorityLabels[t.priority]}</td>
         <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><button type="button" onclick="openTransferDetails('${t.id}')" style="background:none;border:none;padding:0;color:#1e293b;cursor:pointer;text-align:right;font-family:inherit;font-size:inherit;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline dotted" title="اضغط لعرض تفاصيل التحويل">${escapeHtml(t.reason)}</button></td>
@@ -15353,25 +15357,29 @@ function setAcademicStart(isoOrNull){
   }catch(e){}
   if(__serverEnabled()){
     Promise.resolve()
-      .then(() => __getSchoolSettings(school))
+      .then(() => __getSchoolSettings(school, true))
       .then(cur => __putSchoolSettings(school, Object.assign({}, cur, { academicStart: isoOrNull ? String(isoOrNull).slice(0,10) : null })))
       .catch(() => {});
   }
 }
 function thisMonday(now){
-  const m = new Date(now);
-  m.setDate(m.getDate() - ((now.getDay()+6)%7)); // 0 = الاثنين
+  const m = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  m.setDate(m.getDate() - ((m.getDay()+6)%7)); // 0 = الاثنين .. 4 = الجمعة (السبت والأحد ضمن نفس الأسبوع)
   return m;
 }
 function schoolWeekInfo(){
   const now = new Date();
   let start = getAcademicStart();
   if(!start){
-    start = thisMonday(now);
-    setAcademicStart(localDateKey(start));
+    const school = typeof getActiveSchool === 'function' ? getActiveSchool() : 'GIRLS';
+    const ptsStart = (__schoolSettingsCache[school] || {}).pointsStartFrom || '2026-09-07';
+    start = new Date(String(ptsStart).slice(0,10) + 'T00:00:00');
   }
+  const startMon = thisMonday(start);
   const mon = thisMonday(now);
-  const diff = Math.floor((mon.getTime() - start.getTime()) / (7*24*3600*1000));
+  const monUtc = Date.UTC(mon.getFullYear(), mon.getMonth(), mon.getDate());
+  const startUtc = Date.UTC(startMon.getFullYear(), startMon.getMonth(), startMon.getDate());
+  const diff = Math.round((monUtc - startUtc) / (7*24*3600*1000));
   const weeks = diff + 1;
   if(weeks < 1) return { label:'الأسبوع التمهيدي', kind:'break' };
   return { label:'الأسبوع ' + weeks, kind:'week' };
@@ -15390,7 +15398,7 @@ function schoolWeekHTML(user){
   const w = schoolWeekInfo();
   const color = w.kind === 'break' ? '#d97706' : '#0f4f88';
   const controls = isAdmin
-    ? `<button class="btn-secondary" title="خفض رقم الأسبوع" style="padding:1px 6px;font-size:10px;margin-inline-start:4px" onclick="nudgeAcademicStart(-1)">−1</button> <button class="btn-secondary" title="رفع رقم الأسبوع (ابدأ من أسبوع سابق)" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="nudgeAcademicStart(1)">+1</button> <button class="btn-secondary" title="إعادة ضبط: هذا الأسبوع=1" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="if(confirm('إعادة ضبط بداية العام الدراسي إلى هذا الأسبوع (لتصبح الأسبوع 1)؟')){setAcademicStart(null);renderApp();}">🔄</button>`
+    ? `<button class="btn-secondary" title="خفض رقم الأسبوع" style="padding:1px 6px;font-size:10px;margin-inline-start:4px" onclick="nudgeAcademicStart(-1)">−1</button> <button class="btn-secondary" title="رفع رقم الأسبوع (ابدأ من أسبوع سابق)" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="nudgeAcademicStart(1)">+1</button> <button class="btn-secondary" title="إعادة ضبط: هذا الأسبوع=1" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="if(confirm('إعادة ضبط بداية العام الدراسي إلى هذا الأسبوع (لتصبح الأسبوع 1)؟')){setAcademicStart(localDateKey(thisMonday(new Date())));renderApp();}">🔄</button>`
     : '';
   return `<div style="font-size:11px;font-weight:800;color:${color};margin-top:2px">🗓 ${w.label}${controls}</div>`;
 }
@@ -20649,7 +20657,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=222', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=224', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة

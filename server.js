@@ -3148,7 +3148,11 @@ app.get('/api/settings/:school', requireAuth, (req, res) => {
     const school = String(req.params.school).toUpperCase();
     if (!db.SCHOOLS.includes(school)) return res.status(400).json({ error: 'bad_school' });
     if (!schoolAccess(req.session, school)) return res.status(403).json({ error: 'forbidden' });
-    const data = await db.getSchoolSettings(school);
+    const raw = (await db.getSchoolSettings(school)) || {};
+    const data = Object.assign({}, raw);
+    if (!data.academicStart) {
+      data.academicStart = data.pointsStartFrom ? String(data.pointsStartFrom).slice(0, 10) : '2026-09-07';
+    }
     res.json({ ok: true, data });
   })().catch(fail(res));
 });
@@ -3161,8 +3165,8 @@ app.put('/api/settings/:school', requireAuth, (req, res) => {
     if (req.session.role !== 'ADMIN' && req.session.role !== 'COUNSELOR') return res.status(403).json({ error: 'forbidden' });
     const data = req.body && req.body.data;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return res.status(400).json({ error: 'invalid_payload' });
+    const existing = (await db.getSchoolSettings(school)) || {};
     if (req.session.role !== 'ADMIN') {
-      const existing = (await db.getSchoolSettings(school)) || {};
       const schedKeys = ['scheduleMode', 'scheduleTimes', 'scheduleTimesWinter', 'scheduleTimesSummer'];
       for (const k of schedKeys) {
         if (JSON.stringify(data[k] ?? null) !== JSON.stringify(existing[k] ?? null)) {
@@ -3170,7 +3174,8 @@ app.put('/api/settings/:school', requireAuth, (req, res) => {
         }
       }
     }
-    await db.setSchoolSettings(school, data);
+    const merged = Object.assign({}, existing, data);
+    await db.setSchoolSettings(school, merged);
     res.json({ ok: true });
   })().catch(fail(res));
 });
