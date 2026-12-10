@@ -2060,6 +2060,11 @@ async function __getSchoolSettings(school, force){
     const j = await resp.json();
     const data = (j && j.data) ? j.data : {};
     __schoolSettingsCache[school] = data;
+    try{
+      if(data.academicStart){
+        localStorage.setItem('nibras_' + school + '_academic_start_v1', String(data.academicStart).slice(0, 10));
+      }
+    }catch(_){}
     return data;
   }catch(e){ return {}; }
 }
@@ -3537,7 +3542,7 @@ async function syncPullAll(){
     return;
   }
   await Promise.all(schools.map(s => __syncPull(s)));
-  await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s)));
+  await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s, true)));
   try { await __activitiesLoad(getActiveSchool()); } catch(e) {}
   try { await __starOfWeekLoad(getActiveSchool()); } catch(e) {}
   // عرض الإشعارات الجديدة فور وصولها دون انتظار تحديث يدوي للصفحة
@@ -4885,7 +4890,7 @@ async function handleLogin(){
         await syncPullAll();
         const u = currentUser();
         const schools = u && u.role === 'ADMIN' ? ['GIRLS'] : [u && u.school];
-        await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s)));
+        await Promise.all(schools.filter(Boolean).map(s => __getSchoolSettings(s, true)));
       }
       location.hash = '#/';
       renderApp();
@@ -15353,25 +15358,29 @@ function setAcademicStart(isoOrNull){
   }catch(e){}
   if(__serverEnabled()){
     Promise.resolve()
-      .then(() => __getSchoolSettings(school))
+      .then(() => __getSchoolSettings(school, true))
       .then(cur => __putSchoolSettings(school, Object.assign({}, cur, { academicStart: isoOrNull ? String(isoOrNull).slice(0,10) : null })))
       .catch(() => {});
   }
 }
 function thisMonday(now){
-  const m = new Date(now);
-  m.setDate(m.getDate() - ((now.getDay()+6)%7)); // 0 = الاثنين
+  const m = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  m.setDate(m.getDate() - ((m.getDay()+6)%7)); // 0 = الاثنين .. 4 = الجمعة (السبت والأحد ضمن نفس الأسبوع)
   return m;
 }
 function schoolWeekInfo(){
   const now = new Date();
   let start = getAcademicStart();
   if(!start){
-    start = thisMonday(now);
-    setAcademicStart(localDateKey(start));
+    const school = typeof getActiveSchool === 'function' ? getActiveSchool() : 'GIRLS';
+    const ptsStart = (__schoolSettingsCache[school] || {}).pointsStartFrom || '2026-09-07';
+    start = new Date(String(ptsStart).slice(0,10) + 'T00:00:00');
   }
+  const startMon = thisMonday(start);
   const mon = thisMonday(now);
-  const diff = Math.floor((mon.getTime() - start.getTime()) / (7*24*3600*1000));
+  const monUtc = Date.UTC(mon.getFullYear(), mon.getMonth(), mon.getDate());
+  const startUtc = Date.UTC(startMon.getFullYear(), startMon.getMonth(), startMon.getDate());
+  const diff = Math.round((monUtc - startUtc) / (7*24*3600*1000));
   const weeks = diff + 1;
   if(weeks < 1) return { label:'الأسبوع التمهيدي', kind:'break' };
   return { label:'الأسبوع ' + weeks, kind:'week' };
@@ -15390,7 +15399,7 @@ function schoolWeekHTML(user){
   const w = schoolWeekInfo();
   const color = w.kind === 'break' ? '#d97706' : '#0f4f88';
   const controls = isAdmin
-    ? `<button class="btn-secondary" title="خفض رقم الأسبوع" style="padding:1px 6px;font-size:10px;margin-inline-start:4px" onclick="nudgeAcademicStart(-1)">−1</button> <button class="btn-secondary" title="رفع رقم الأسبوع (ابدأ من أسبوع سابق)" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="nudgeAcademicStart(1)">+1</button> <button class="btn-secondary" title="إعادة ضبط: هذا الأسبوع=1" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="if(confirm('إعادة ضبط بداية العام الدراسي إلى هذا الأسبوع (لتصبح الأسبوع 1)؟')){setAcademicStart(null);renderApp();}">🔄</button>`
+    ? `<button class="btn-secondary" title="خفض رقم الأسبوع" style="padding:1px 6px;font-size:10px;margin-inline-start:4px" onclick="nudgeAcademicStart(-1)">−1</button> <button class="btn-secondary" title="رفع رقم الأسبوع (ابدأ من أسبوع سابق)" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="nudgeAcademicStart(1)">+1</button> <button class="btn-secondary" title="إعادة ضبط: هذا الأسبوع=1" style="padding:1px 6px;font-size:10px;margin-inline-start:2px" onclick="if(confirm('إعادة ضبط بداية العام الدراسي إلى هذا الأسبوع (لتصبح الأسبوع 1)؟')){setAcademicStart(localDateKey(thisMonday(new Date())));renderApp();}">🔄</button>`
     : '';
   return `<div style="font-size:11px;font-weight:800;color:${color};margin-top:2px">🗓 ${w.label}${controls}</div>`;
 }
