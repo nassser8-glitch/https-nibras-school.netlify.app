@@ -10467,7 +10467,7 @@ function openRoleInbox(uid, school){
       const ss = studentIdsOf(t).map(id => d.students.find(st => st.id === id)).filter(Boolean);
       const nameCell = ss.length ? ss.map(s => studentNameLink(s, s ? (studentPointsMap()[s.id] || 0) : undefined)).join('<br>') : '<span class="muted">—</span>';
       return `<tr>
-        <td style="font-weight:600">${schoolBadge(school)}${nameCell}</td>
+        <td style="font-weight:600">${nameCell}</td>
         <td>${targetLabel(t.target)}</td>
         <td style="color:${priorityColor[t.priority]};font-weight:600">${priorityLabels[t.priority]}</td>
         <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.reason)}</td>
@@ -14225,7 +14225,7 @@ function renderTransfers(){
       const ss = studentIdsOf(t).map(id => d.students.find(st => st.id === id)).filter(Boolean);
       const nameCell = ss.length ? ss.map(s => studentNameLink(s, s ? (pts[s.id] || 0) : undefined)).join('<br>') : '<span class="muted">—</span>';
       return `<tr>
-        <td style="font-weight:600">${isAdmin ? schoolBadge(school) : ''}${nameCell}</td>
+        <td style="font-weight:600">${nameCell}</td>
         <td>${targetLabel(t.target)}</td>
         <td style="color:${priorityColor[t.priority]};font-weight:600">${priorityLabels[t.priority]}</td>
         <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><button type="button" onclick="openTransferDetails('${t.id}')" style="background:none;border:none;padding:0;color:#1e293b;cursor:pointer;text-align:right;font-family:inherit;font-size:inherit;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline dotted" title="اضغط لعرض تفاصيل التحويل">${escapeHtml(t.reason)}</button></td>
@@ -20658,7 +20658,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=222', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=223', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة
