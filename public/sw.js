@@ -1,10 +1,11 @@
 ﻿/* نبراس — Service Worker للتثبيت والعمل دون اتصال */
-const CACHE_NAME = 'nibras-v224';
+const CACHE_NAME = 'nibras-v245';
 const CORE_ASSETS = [
   './',
   './index.html',
   './toolbar.css?v=7',
   './toolbar.js?v=8',
+  './offline-sync.js?v=1',
   './bulk-students-tool.js?v=bulk-girls-1',
   './teacher-batch-tool.js?v=teacher-batch-girls-1',
   './manifest.webmanifest',
@@ -47,18 +48,27 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.indexOf('/reset-password') === 0 || url.pathname.indexOf('/verify-email') === 0) return;
   if (url.pathname.indexOf('xlsx.full.min.js') >= 0) return;
 
-  const isDocument = req.mode === 'navigate' || req.headers.get('accept').indexOf('text/html') === 0;
+  const acceptHdr = (req.headers && req.headers.get('accept')) || '';
+  const isDocument = req.mode === 'navigate' || acceptHdr.indexOf('text/html') === 0;
   if (isDocument) {
-    // index.html ط¯ط§ط¦ظ…ظ‹ط§ ظ…ظ† ط§ظ„ط´ط¨ظƒط© (ظ…ط¹ ط§ظ„ط³ظ‚ظˆط· ط¥ظ„ظ‰ ط§ظ„ط®ط¨ط·ط© ط¹ظ†ط¯ ط§ظ†ظ‚ط·ط§ط¹ ط§ظ„ظ†طھ) â€” ظ„ط§ طھظˆط¬ط¯ ظ†ط³ط®ط© ظ‚ط¯ظٹظ…ط© ط¹ط§ظ„ظ‚ط©
-    event.respondWith(
-      fetch(req).then((resp) => {
+    // الشبكة أولاً مع مهلة 3.5 ثوانٍ حتى لا يتجمّد التطبيق عند ضعف الإنترنت، ثم السقوط للكاش
+    event.respondWith((async () => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 3500) : null;
+      try {
+        const resp = await fetch(req, ctrl ? { signal: ctrl.signal } : undefined);
         if (resp && resp.status === 200 && resp.type === 'basic') {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
         }
         return resp;
-      }).catch(() => caches.match(req))
-    );
+      } catch (_) {
+        const cached = await caches.match(req);
+        return cached || caches.match('./index.html');
+      } finally {
+        if (tid) clearTimeout(tid);
+      }
+    })());
     return;
   }
 
