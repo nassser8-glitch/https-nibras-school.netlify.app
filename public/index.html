@@ -81,6 +81,7 @@ window.__nibrasMarkBooted = function(){
 <link rel="stylesheet" href="toolbar.css?v=7">
 <script defer src="vendor/xlsx.full.min.js"></script>
 <script src="toolbar.js?v=8"></script>
+<script src="offline-sync.js?v=1"></script>
 <style>
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust:100%; text-size-adjust:100%; }
@@ -2535,6 +2536,10 @@ function mergeClassesLocal(lArr, sArr){
 }
 async function __syncPush(school){
   if(!__syncEnabled()) return { ok:false, skipped:true };
+  if(typeof navigator !== 'undefined' && navigator.onLine === false){
+    try{ setTimeout(__refreshSaveStatus, 0); }catch(_){}
+    return { ok:false, offline:true };
+  }
   const key = 'nibras_'+school+'_db_v1';
   const pendKey = 'nibras_'+school+'_pending_v1';
   const st = __pushState(school);
@@ -2883,6 +2888,9 @@ let raw = null;
     let attempt = 0;
     let lastErr = '';
     let nonRetryable = false;
+    const __pushOpId = (typeof window !== 'undefined' && window.NibrasOffline && typeof window.NibrasOffline.makeUUID === 'function')
+      ? window.NibrasOffline.makeUUID()
+      : ('put_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
     const respOf = await (async () => {
       for(; attempt < 3; attempt++){
         let resp = null;
@@ -2890,7 +2898,7 @@ let raw = null;
           resp = await __fetchTimed(SYNC_API + school, {
             method:'PUT',
             headers:{ 'Content-Type':'application/json' },
-            body: JSON.stringify({ ts: __syncTS(obj) || Date.now(), baseTs: __pushBaseTs, data: obj })
+            body: JSON.stringify({ ts: __syncTS(obj) || Date.now(), baseTs: __pushBaseTs, opId: __pushOpId, data: obj })
           }, 20000);
         }catch(e){ resp = null; lastErr = 'network:' + ((e && e.name === 'AbortError') ? 'timeout' : ((e && e.message) || e)); }
         if(!resp){ await new Promise(res => setTimeout(res, 1000 * (attempt + 1))); continue; }
@@ -3530,6 +3538,8 @@ async function __syncPull(school){
 }
 async function syncPullAll(){
   if(!__serverEnabled()) return;
+  if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if(typeof document !== 'undefined' && document.hidden) return;
   const user = currentUser();
   if(!user) return;
   const schools = [user.school || 'GIRLS'];
@@ -4403,6 +4413,11 @@ function saveDB(d){
     try{ window.__nibrasMemQuotaExceeded[k] = true; }catch(_){}
   }
   __dbMemoRaw = __s; __dbMemoObj = d;
+  try{
+    if(typeof window !== 'undefined' && window.NibrasOffline && typeof window.NibrasOffline.cacheSet === 'function'){
+      window.NibrasOffline.cacheSet('db_' + getActiveSchool(), d);
+    }
+  }catch(_){}
 }
 function dbKeyFor(school){ return 'nibras_GIRLS_db_v1'; } // نظام قسم واحد: GIRLS
 function loadDBFor(school){
@@ -4787,17 +4802,27 @@ window.__nibrasScriptLoaded = true;
 window.addEventListener('DOMContentLoaded', async () => {
   try{
     if(__serverEnabled()){
+      if(typeof window !== 'undefined' && window.NibrasOffline){
+        window.NibrasOffline.onStatusChange(function(st){
+          window.__nibrasOfflineStatus = st;
+          try{ __refreshSaveStatus(); }catch(_){}
+        });
+        window.NibrasOffline.notifyStatus().catch(function(){});
+      }
       await __restoreSession();
       await syncPullAll();
+      if(typeof window !== 'undefined' && window.NibrasOffline && navigator.onLine !== false){
+        window.NibrasOffline.flush('GIRLS').catch(function(){});
+      }
       renderApp();
       backfillActivityMsgs();
       __refreshAnalyticsCharts();
-      if(!__syncInterval) __syncInterval = setInterval(syncPullAll, SYNC_INTERVAL);
-      if(!window.__analyticsTimer) window.__analyticsTimer = setInterval(__refreshAnalyticsCharts, 45000);
+      if(!__syncInterval) __syncInterval = setInterval(() => { if(navigator.onLine !== false && !document.hidden) syncPullAll(); }, SYNC_INTERVAL);
+      if(!window.__analyticsTimer) window.__analyticsTimer = setInterval(() => { if(!document.hidden) __refreshAnalyticsCharts(); }, 45000);
     } else {
       renderApp();
     }
-    if(!window.__notifTimer) window.__notifTimer = setInterval(checkNotifications, 15000);
+    if(!window.__notifTimer) window.__notifTimer = setInterval(() => { if(navigator.onLine !== false && !document.hidden) checkNotifications(); }, 15000);
     checkNotifications();
     try{ __thanksMaybeShow(); }catch(e){}
     if(!window.__thanksTimer) window.__thanksTimer = setInterval(() => { try{ __thanksMaybeShow(); }catch(e){} }, 15000);
@@ -13237,16 +13262,28 @@ function saveAttendance(){
     });
     d._ts = Date.now();
     saveDB(d);
-    // موثوقية الحفظ: نرفع عبر __syncPush (دمج/تصادم/أمان) بدل fetch خام، ولا نُعلن
-    // النجاح إلا بعد تأكيد الخادم عبر __saveGuardWatch. أُزيل الاعتماد على جدولة
-    // ثابتة (4000ms) كانت سبب «أول حفظ يضيع ثم ينجح بعد ثوانٍ».
     const schoolNow = getActiveSchool();
     const willSync = __serverEnabled() && __syncEnabled() && schoolNow;
+    const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
     if(willSync){
-      __saveGuardWatch(schoolNow, 'attendance', __saveGuardOutcome);
-      __noteSaveBanner('🔵 جارٍ حفظ الحضور على الخادم...', false);
+      const changedRecords = (d.attendance || []).filter(a => a && a.date === attendanceState.date && attendanceState.draft && Object.prototype.hasOwnProperty.call(attendanceState.draft, a.studentId));
+      const changedUsers = Object.keys(attendanceState.tDraft || {}).map(tid => (d.users || []).find(u => u && u.id === tid)).filter(Boolean).map(u => ({
+        id: u.id,
+        absences: u.absences || [],
+        markedLate: u.markedLate || [],
+        lateMinutes: u.lateMinutes || {},
+        lateType: u.lateType || {},
+        _attUpdatedAt: u._attUpdatedAt || Date.now()
+      }));
+      if(typeof window !== 'undefined' && window.NibrasOffline && (changedRecords.length || changedUsers.length)){
+        window.NibrasOffline.enqueue('ATTENDANCE', { records: changedRecords, userUpdates: changedUsers }, { school: schoolNow }).catch(() => {});
+        __noteSaveBanner(isOfflineNow ? '✅ تم الحفظ محلياً — ستتم المزامنة عند عودة الإنترنت.' : '✅ تم الحفظ محلياً — جارٍ المزامنة مع الخادم...', false);
+      } else {
+        __saveGuardWatch(schoolNow, 'attendance', __saveGuardOutcome);
+        __noteSaveBanner('✅ تم الحفظ محلياً — جارٍ حفظ الحضور على الخادم...', false);
+        __syncSchedule(schoolNow, 0);
+      }
       __refreshSaveStatus();
-      __syncSchedule(schoolNow, 0);
     }
     attendanceState.draft = {};
     attendanceState.absenceType = {};
@@ -13257,15 +13294,10 @@ function saveAttendance(){
     attendanceState.tLateType = {};
     const msg = document.getElementById('attSaveMsg');
     if(msg){
-      let txt;
-      if(willSync){
-        txt = '⏳ جارٍ حفظ الحضور على الخادم...';
-        msg.style.color = '#1d4ed8';
-      } else {
-        txt = 'تم حفظ الحضور على هذا الجهاز';
-        if(lateCount > 0) txt += ' — تأخر ' + lateCount + ' طالب (خصم ' + latePoints + ' نقطة)';
-        msg.style.color = lateCount > 0 ? '#dc2626' : '#16a34a';
-      }
+      let txt = '✅ تم الحفظ محلياً';
+      if(lateCount > 0) txt += ' — تأخر ' + lateCount + ' طالبة (خصم ' + latePoints + ' نقطة)';
+      if(willSync && isOfflineNow) txt += ' (بانتظار الإنترنت للمزامنة)';
+      msg.style.color = lateCount > 0 ? '#dc2626' : '#16a34a';
       msg.textContent = txt;
     }
   } finally {
@@ -13696,24 +13728,31 @@ function __markAssignUnpushed(school, ids){
   }catch(e){}
 }
 function __clearAssignUnpushed(school){ try{ localStorage.removeItem(__assignUnpushedKey(school)); }catch(e){} }
-/* مؤشر حالة الحفظ — يعكس النتيجة الفعلية لا مجرد حالة الواجهة */
+/* مؤشر حالة الحفظ والمزامنة — أخضر متصل ومتزامن / أصفر محفوظ محلياً وبانتظار المزامنة / أحمر تعذر الإرسال */
 function __saveStatus(){
   const school = getActiveSchool();
-  if(!school || !__serverEnabled() || !__syncEnabled()) return { icon:'🔴', label:'فشل الحفظ — يتطلب إجراءً', code:'fail' };
+  if(!school || !__serverEnabled() || !__syncEnabled()) return { icon:'🔴', label:'تعذر الإرسال — وضع غير متزامن', code:'fail' };
+  const offSt = (typeof window !== 'undefined' && window.__nibrasOfflineStatus) ? window.__nibrasOfflineStatus : null;
   const st = __pushState(school);
   const pend = (()=>{ try{ return !!localStorage.getItem('nibras_'+school+'_pending_v1'); }catch(e){ return false; } })();
   let unpushed = 0;
   try{ unpushed = __unpushedIds(school).length + __assignUnpushedIds(school).length; }catch(e){}
-  if(st && st.running) return { icon:'🔵', label:'جارٍ الحفظ', code:'saving' };
-  if(st && st.attempts >= __PUSH_MAX_ATTEMPTS) return { icon:'🔴', label:'فشل الحفظ — يتطلب إجراءً', code:'fail' };
-  if(pend || unpushed > 0) return { icon:'🟠', label:'بانتظار المزامنة', code:'pending' };
-  return { icon:'🟢', label:'محفوظ على الخادم', code:'ok' };
+  const qCount = offSt ? (offSt.pendingCount || 0) : 0;
+  const totalPending = qCount + unpushed + (pend && qCount === 0 ? 1 : 0);
+  if((offSt && offSt.state === 'error') || (st && st.attempts >= __PUSH_MAX_ATTEMPTS)){
+    return { icon:'🔴', label:'تعذر الإرسال — توجد عمليات معلقة (' + Math.max(1, totalPending) + ')', code:'fail' };
+  }
+  if(totalPending > 0 || (typeof navigator !== 'undefined' && navigator.onLine === false)){
+    return { icon:'🟡', label: totalPending > 0 ? ('محفوظ محلياً — بانتظار المزامنة (' + totalPending + ')') : 'غير متصل — محفوظ محلياً', code:'pending' };
+  }
+  if(st && st.running) return { icon:'🟡', label:'جارٍ المزامنة...', code:'pending' };
+  return { icon:'🟢', label:'متصل ومتزامن', code:'ok' };
 }
 function __saveStatusHtml(){
   const s = __saveStatus();
   const colors = { ok:'#065f46', saving:'#1d4ed8', pending:'#b45309', fail:'#b91c1c' };
   const bgs = { ok:'#ecfdf5', saving:'#eff6ff', pending:'#fffbeb', fail:'#fef2f2' };
-  return '<div id="saveStatusBadge" style="display:inline-flex;align-items:center;gap:6px;font-weight:800;font-size:12px;color:' + colors[s.code] + ';background:' + bgs[s.code] + ';border-radius:999px;padding:4px 12px">' + s.icon + ' ' + s.label + '</div>';
+  return '<div id="saveStatusBadge" onclick="if(window.NibrasOffline)window.NibrasOffline.resumeAndFlush()" title="حالة المزامنة — اضغطي لإعادة المحاولة" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:800;font-size:12px;color:' + colors[s.code] + ';background:' + bgs[s.code] + ';border-radius:999px;padding:4px 12px">' + s.icon + ' ' + s.label + '</div>';
 }
 function __refreshSaveStatus(){
   try{
@@ -13852,22 +13891,43 @@ async function addNote(){
       if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = Date.now() + 30000;
     }catch(_){}
 
-    // إرسال مباشر وذري عبر POST /api/notes/:school دون تعارض مع المزامنة الكاملة
+    // إرسال مباشر وذري عبر POST /api/notes/:school أو الحفظ في IndexedDB عند انقطاع/ضعف الإنترنت
+    const payloadNotes = (d.notes || []).filter(n => n && savedIds.includes(n.id));
+    if(typeof navigator !== 'undefined' && navigator.onLine === false && typeof window !== 'undefined' && window.NibrasOffline){
+      for(const nt of payloadNotes){
+        await window.NibrasOffline.enqueue('NOTE_UPSERT', { note: nt }, { id: nt.id, school, deferFlush: true });
+      }
+      try{ __draftClear('note'); }catch(e){}
+      try{ if(typeof __pushPendingUntil === 'object') __pushPendingUntil[school] = 0; }catch(_){}
+      try{
+        const dEl = document.getElementById('nDescription'); if(dEl) dEl.value = '';
+        const oEl = document.getElementById('nOther'); if(oEl) oEl.value = '';
+        const fEl = document.getElementById('noteForm'); if(fEl) fEl.style.display = 'none';
+      }catch(e){}
+      if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم الحفظ محلياً — ستتم المزامنة تلقائياً عند عودة الإنترنت.'; }
+      __noteSaveBanner('✅ تم الحفظ محلياً — ستتم المزامنة تلقائياً عند عودة الإنترنت.', false);
+      try{ noteType = 'POSITIVE'; }catch(e){}
+      try{ renderApp(); }catch(e){}
+      try{ setTimeout(__refreshSaveStatus, 0); }catch(e){}
+      return { ok:true, offlineQueued:true, savedIds };
+    }
+
     __saveGuardWatch(school, 'note', __saveGuardOutcome);
-    __noteSaveBanner('🔵 جارٍ حفظ الملاحظة على الخادم...', false);
+    __noteSaveBanner('✅ تم الحفظ محلياً — جارٍ المزامنة مع الخادم...', false);
+    if(statusEl){ statusEl.style.color = '#16a34a'; statusEl.textContent = '✅ تم الحفظ محلياً — جارٍ المزامنة مع الخادم...'; }
     __refreshSaveStatus();
 
-    const payloadNotes = (d.notes || []).filter(n => n && savedIds.includes(n.id));
+    const noteOpId = (typeof window !== 'undefined' && window.NibrasOffline) ? window.NibrasOffline.makeUUID() : undefined;
     let postRes = { ok: false, err: 'network:timeout' };
     try{
       const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 25000) : null;
+      const tid = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, 12000) : null;
       let resp = null;
       try{
         resp = await fetch('/api/notes/' + school, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ notes: payloadNotes }),
+          body: JSON.stringify({ notes: payloadNotes, opId: noteOpId }),
           signal: ctrl ? ctrl.signal : undefined
         });
       } finally {
@@ -13923,6 +13983,23 @@ async function addNote(){
     }
 
     const errCode = postRes.err || 'unknown';
+    if(String(errCode).indexOf('network:') === 0 && typeof window !== 'undefined' && window.NibrasOffline){
+      for(const nt of payloadNotes){
+        await window.NibrasOffline.enqueue('NOTE_UPSERT', { note: nt }, { id: nt.id, school, deferFlush: true });
+      }
+      try{ __draftClear('note'); }catch(e){}
+      try{
+        const dEl = document.getElementById('nDescription'); if(dEl) dEl.value = '';
+        const oEl = document.getElementById('nOther'); if(oEl) oEl.value = '';
+        const fEl = document.getElementById('noteForm'); if(fEl) fEl.style.display = 'none';
+      }catch(e){}
+      if(statusEl){ statusEl.style.color = '#b45309'; statusEl.textContent = '✅ تم الحفظ محلياً — تعذر الوصول للخادم حالياً، ستتم المزامنة تلقائياً.'; }
+      __noteSaveBanner('✅ تم الحفظ محلياً — ستتم المزامنة تلقائياً عند توفر الاتصال.', false);
+      try{ noteType = 'POSITIVE'; }catch(e){}
+      try{ renderApp(); }catch(e){}
+      try{ setTimeout(__refreshSaveStatus, 0); }catch(e){}
+      return { ok:true, offlineQueued:true, savedIds };
+    }
     const reason = __saveReasonText(errCode) + ' (' + errCode + ')';
     if(statusEl){ statusEl.style.color = '#dc2626'; statusEl.textContent = '⚠️ لم يُحفظ على الخادم: ' + reason; }
     __noteSaveBanner('⚠️ تعذّر حفظ الملاحظة على الخادم: ' + reason, true);
@@ -13961,12 +14038,17 @@ function deleteNote(id){
   saveDB(d);
   __adjustLocalPoints(n.studentId, -pts);
   __syncLogAdd({ ev:'note-deleted', school:getActiveSchool(), id, studentId:n.studentId, pts, by:me.id, byName:me.name || '?' });
-  try{ __markNotesUnpushed(getActiveSchool(), [id]); }catch(e){}
-  // لا نجاح قبل تأكيد الخادم: مراقب الرفع يُظهر «تم الحذف» أو الفشل مع إعادة المحاولة.
-  __saveGuardWatch(getActiveSchool(), 'note-del', __saveGuardOutcome);
-  __noteSaveBanner('🔵 جارٍ حفظ الحذف على الخادم...', false);
-  __refreshSaveStatus();
-  try{ if(typeof __syncSchedule === 'function') __syncSchedule(getActiveSchool(), 0); }catch(e){}
+  if(typeof window !== 'undefined' && window.NibrasOffline && __serverEnabled() && __syncEnabled()){
+    window.NibrasOffline.enqueue('NOTE_DELETE', { noteId: id, deletedAt: n.deletedAt }, { school: getActiveSchool() }).catch(() => {});
+    __noteSaveBanner('✅ تم الحفظ محلياً — جارٍ مزامنة الحذف...', false);
+    __refreshSaveStatus();
+  } else {
+    try{ __markNotesUnpushed(getActiveSchool(), [id]); }catch(e){}
+    __saveGuardWatch(getActiveSchool(), 'note-del', __saveGuardOutcome);
+    __noteSaveBanner('🔵 جارٍ حفظ الحذف على الخادم...', false);
+    __refreshSaveStatus();
+    try{ if(typeof __syncSchedule === 'function') __syncSchedule(getActiveSchool(), 0); }catch(e){}
+  }
   renderApp();
 }
 
@@ -14034,7 +14116,13 @@ function saveEditNote(id){
   n.updatedAt = new Date().toISOString();
   saveDB(d);
   closeEditNoteModal();
-  try{ if(typeof __syncSchedule === 'function') __syncSchedule(getActiveSchool(), 0); }catch(e){}
+  if(typeof window !== 'undefined' && window.NibrasOffline && __serverEnabled() && __syncEnabled()){
+    window.NibrasOffline.enqueue('NOTE_UPSERT', { note: n }, { school: getActiveSchool() }).catch(() => {});
+    __noteSaveBanner('✅ تم الحفظ محلياً — جارٍ مزامنة التعديل...', false);
+    __refreshSaveStatus();
+  } else {
+    try{ if(typeof __syncSchedule === 'function') __syncSchedule(getActiveSchool(), 0); }catch(e){}
+  }
   renderApp();
 }
 /* دمج الملاحظات أثناء السحب/الرفع محترمٌ للحذف الناعم: المحذوفة تبقى (شاهد قبر disjoint)
@@ -20657,7 +20745,7 @@ if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     // نرفع رقم الاستعلام مع كل تغيير في CACHE_NAME داخل sw.js: المتصفح يقارن
     // عنوان السكربت لا محتواه، فبلا رقم جديد يبقى على النسخة المخزّنة
     // ولا يسجّل الحارس الجديد فلا يُحدَّث index.html عند المستخدمين.
-          navigator.serviceWorker.register('sw.js?v=224', { updateViaCache: 'none' }).catch(function(){});
+          navigator.serviceWorker.register('sw.js?v=245', { updateViaCache: 'none' }).catch(function(){});
     setTimeout(function(){ navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ type: 'SKIP_WAITING' })).catch(function(){}); }, 1500);
   });
   /* عند تفعيل نسخة Service Worker جديدة: نُحدّث الصفحة تلقائياً مرة واحدة

@@ -2568,6 +2568,12 @@ app.put('/api/db/:school', requireAuth, (req, res) => {
     if (!schoolAccess(req.session, school)) return res.status(403).json({ error: 'forbidden' });
     if (req.session.first_login) return res.status(403).json({ error: 'change_password_first' });
 
+    const reqOpId = (req.body && typeof req.body.opId === 'string') ? req.body.opId.trim() : '';
+    if (reqOpId && await db.hasOfflineSyncOp(reqOpId)) {
+      const cur = await db.getSchoolData(school);
+      return res.json({ ok: true, deduplicated: true, ts: (cur && cur.ts) || Date.now() });
+    }
+
     let data = req.body && req.body.data;
     if (!data || typeof data !== 'object' || Array.isArray(data))
       return res.status(400).json({ error: 'invalid_payload' });
@@ -3137,6 +3143,9 @@ app.put('/api/db/:school', requireAuth, (req, res) => {
     if (droppedSections.length) {
       try { res.set('X-Nibras-Dropped', Array.from(new Set(droppedSections)).join(',')); } catch (e) {}
     }
+    if (reqOpId) {
+      try { await db.recordOfflineSyncOp(reqOpId, school, req.session.user_id, 'DB_PUT'); } catch (_) {}
+    }
     res.json({ ok: true, ts: nextTs });
   })().catch(fail(res));
 });
@@ -3314,8 +3323,13 @@ app.post('/api/notes/:school', requireAuth, async (req, res) => {
 
   const incoming = Array.isArray(req.body && req.body.notes) ? req.body.notes : [];
   if (!incoming.length) return res.status(400).json({ error: 'empty_notes' });
+  const reqOpId = (req.body && typeof req.body.opId === 'string') ? req.body.opId.trim() : '';
 
   try {
+    if (reqOpId && await db.hasOfflineSyncOp(reqOpId)) {
+      const cur = await db.getSchoolData(school);
+      return res.json({ ok: true, deduplicated: true, ts: (cur && cur.ts) || Date.now(), notes: [] });
+    }
     const uidStr = String(req.session.user_id);
     const r = await db.mutateSchoolData(school, (data) => {
       if (!Array.isArray(data.notes)) data.notes = [];
@@ -3371,11 +3385,161 @@ app.post('/api/notes/:school', requireAuth, async (req, res) => {
       console.warn('[notes-post] rejected', school, req.session.user_id, r.reason || r.value);
       return res.status(400).json({ error: typeof r.value === 'string' ? r.value : 'save_failed' });
     }
+    if (reqOpId) {
+      try { await db.recordOfflineSyncOp(reqOpId, school, req.session.user_id, 'NOTE_POST'); } catch (_) {}
+    }
     console.log('[notes-post]', school, '| saved:', r.value.length, '| by:', req.session.user_id, '(' + req.session.role + ')', '| ts=' + r.ts);
     res.json({ ok: true, ts: r.ts, notes: r.value });
   } catch (e) {
     console.error('[notes-post] error:', e && e.message ? e.message : e);
     fail(res)(e);
+  }
+});
+
+/* ===== مسار المزامنة الذرية ومنع التكرار (Offline-First Idempotent Ops) ===== */
+app.post('/api/sync/ops/:school', requireAuth, async (req, res) => {
+  const school = String(req.params.school || '').toUpperCase();
+  if (!db.SCHOOLS.includes(school)) return res.status(400).json({ error: 'bad_school' });
+  if (!schoolAccess(req.session, school)) return res.status(403).json({ error: 'forbidden' });
+  if (req.session.first_login) return res.status(403).json({ error: 'change_password_first' });
+
+  const opId = (req.body && typeof req.body.opId === 'string') ? req.body.opId.trim() : '';
+  const kind = (req.body && typeof req.body.kind === 'string') ? req.body.kind.trim().toUpperCase() : '';
+  const payload = (req.body && req.body.payload && typeof req.body.payload === 'object') ? req.body.payload : null;
+  if (!opId || !kind || !payload) return res.status(400).json({ error: 'invalid_op' });
+
+  try {
+    if (await db.hasOfflineSyncOp(opId)) {
+      const cur = await db.getSchoolData(school);
+      return res.json({ ok: true, deduplicated: true, opId, ts: (cur && cur.ts) || Date.now() });
+    }
+    const uidStr = String(req.session.user_id);
+
+    if (kind === 'NOTE_UPSERT') {
+      if (!SECTION_RULES.notes.includes(req.session.role)) return res.status(403).json({ error: 'forbidden' });
+      const raw = payload.note;
+      if (!raw || typeof raw !== 'object' || !raw.studentId || !raw.category) {
+        return res.status(400).json({ error: 'invalid_note' });
+      }
+      const r = await db.mutateSchoolData(school, (data) => {
+        if (!Array.isArray(data.notes)) data.notes = [];
+        const norm = notePrivacy.normalizeNoteTypeAndPoints({
+          type: raw.type,
+          category: String(raw.category).trim(),
+          points: raw.points,
+        });
+        const idStr = raw.id != null ? String(raw.id) : ('n_' + opId.slice(0, 12));
+        let existing = data.notes.find(x => x && String(x.id) === idStr);
+        if (existing) {
+          if (existing.deleted) return { changed: false, value: existing };
+          if (String(existing.createdBy || '') !== uidStr && !notePrivacy.isPrivilegedNotesRole(req.session.role)) {
+            return { changed: false, value: 'forbidden' };
+          }
+          const incomingTs = Date.parse(raw.updatedAt || raw.createdAt || 0) || 0;
+          const existingTs = Date.parse(existing.updatedAt || existing.createdAt || 0) || 0;
+          if (existingTs > incomingTs && incomingTs > 0) {
+            return { changed: false, value: existing };
+          }
+          existing.category = norm.category;
+          existing.description = raw.description != null ? String(raw.description).trim() : '';
+          existing.type = norm.type;
+          existing.points = norm.points;
+          existing.updatedAt = raw.updatedAt ? String(raw.updatedAt) : new Date().toISOString();
+          return { changed: true, value: existing };
+        }
+        const rec = {
+          id: idStr,
+          studentId: String(raw.studentId),
+          studentNo: raw.studentNo != null ? String(raw.studentNo) : '',
+          studentName: raw.studentName != null ? String(raw.studentName) : '',
+          type: norm.type,
+          category: norm.category,
+          description: raw.description != null ? String(raw.description).trim() : '',
+          points: norm.points,
+          createdBy: uidStr,
+          createdByName: req.session.name || (raw.createdByName != null ? String(raw.createdByName) : ''),
+          createdByRole: req.session.role,
+          createdAt: raw.createdAt ? String(raw.createdAt) : new Date().toISOString(),
+          updatedAt: raw.updatedAt ? String(raw.updatedAt) : undefined,
+        };
+        data.notes.push(rec);
+        return { changed: true, value: rec };
+      });
+      if (r.value === 'forbidden') return res.status(403).json({ error: 'forbidden' });
+      await db.recordOfflineSyncOp(opId, school, req.session.user_id, kind);
+      return res.json({ ok: true, opId, ts: r.ts, note: r.value });
+    }
+
+    if (kind === 'NOTE_DELETE') {
+      if (!SECTION_RULES.notes.includes(req.session.role)) return res.status(403).json({ error: 'forbidden' });
+      const noteId = payload.noteId != null ? String(payload.noteId) : '';
+      if (!noteId) return res.status(400).json({ error: 'invalid_note_id' });
+      const r = await db.mutateSchoolData(school, (data) => {
+        if (!Array.isArray(data.notes)) data.notes = [];
+        const existing = data.notes.find(x => x && String(x.id) === noteId);
+        if (!existing || existing.deleted) return { changed: false, value: true };
+        if (String(existing.createdBy || '') !== uidStr && !notePrivacy.isPrivilegedNotesRole(req.session.role)) {
+          return { changed: false, value: 'forbidden' };
+        }
+        existing.deleted = true;
+        existing.deletedAt = payload.deletedAt || new Date().toISOString();
+        existing.deletedBy = uidStr;
+        return { changed: true, value: true };
+      });
+      if (r.value === 'forbidden') return res.status(403).json({ error: 'forbidden' });
+      await db.recordOfflineSyncOp(opId, school, req.session.user_id, kind);
+      return res.json({ ok: true, opId, ts: r.ts });
+    }
+
+    if (kind === 'ATTENDANCE') {
+      if (!SECTION_RULES.attendance.includes(req.session.role)) return res.status(403).json({ error: 'forbidden' });
+      const records = Array.isArray(payload.records) ? payload.records : [];
+      const userUpdates = Array.isArray(payload.userUpdates) ? payload.userUpdates : [];
+      const r = await db.mutateSchoolData(school, (data) => {
+        if (!Array.isArray(data.attendance)) data.attendance = [];
+        if (!Array.isArray(data.users)) data.users = [];
+        let changed = false;
+        for (const rec of records) {
+          if (!rec || !rec.date || !rec.studentId) continue;
+          const idx = data.attendance.findIndex(a => a && a.date === rec.date && String(a.studentId) === String(rec.studentId));
+          if (idx === -1) {
+            data.attendance.push(rec);
+            changed = true;
+          } else {
+            const cur = data.attendance[idx];
+            const curTs = Number(cur._t || Date.parse(cur._updatedAt || cur.updatedAt || 0) || 0);
+            const incTs = Number(rec._t || Date.parse(rec._updatedAt || rec.updatedAt || 0) || 0);
+            if (incTs >= curTs) {
+              data.attendance[idx] = rec;
+              changed = true;
+            }
+          }
+        }
+        for (const uu of userUpdates) {
+          if (!uu || !uu.id) continue;
+          const u = data.users.find(x => x && String(x.id) === String(uu.id));
+          if (!u) continue;
+          const curTs = Number(u._attUpdatedAt || 0);
+          const incTs = Number(uu._attUpdatedAt || 0);
+          if (incTs >= curTs) {
+            u.absences = Array.isArray(uu.absences) ? uu.absences : [];
+            u.markedLate = Array.isArray(uu.markedLate) ? uu.markedLate : [];
+            u.lateMinutes = (uu.lateMinutes && typeof uu.lateMinutes === 'object') ? uu.lateMinutes : {};
+            u.lateType = (uu.lateType && typeof uu.lateType === 'object') ? uu.lateType : {};
+            u._attUpdatedAt = incTs || Date.now();
+            changed = true;
+          }
+        }
+        return { changed, value: true };
+      });
+      await db.recordOfflineSyncOp(opId, school, req.session.user_id, kind);
+      return res.json({ ok: true, opId, ts: r.ts });
+    }
+
+    return res.status(400).json({ error: 'unsupported_op_kind' });
+  } catch (e) {
+    console.error('[sync-ops] error:', e && e.message ? e.message : e);
+    return fail(res)(e);
   }
 });
 

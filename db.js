@@ -300,6 +300,16 @@ async function initSchema() {
     await client.query(`CREATE INDEX IF NOT EXISTS weekly_plan_progress_student_idx ON weekly_plan_progress(school, student_id)`);
     await client.query(`ALTER TABLE weekly_plan_progress ADD COLUMN IF NOT EXISTS updated_by TEXT NOT NULL DEFAULT ''`);
     await client.query(`ALTER TABLE weekly_plan_progress ADD COLUMN IF NOT EXISTS updated_by_name TEXT NOT NULL DEFAULT ''`);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS offline_sync_ops (
+        op_id      TEXT PRIMARY KEY,
+        school     TEXT NOT NULL CHECK (school IN ('GIRLS')),
+        user_id    TEXT NOT NULL,
+        op_kind    TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`CREATE INDEX IF NOT EXISTS offline_sync_ops_school_idx ON offline_sync_ops(school, created_at DESC)`);
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK');
@@ -1630,6 +1640,28 @@ async function setUserEmailByAdmin(userId, email, verified = true) {
   return r.rows[0] || null;
 }
 
+/* ===== سجل منع تكرار عمليات المزامنة دون إنترنت (Idempotency) ===== */
+async function hasOfflineSyncOp(opId) {
+  const id = String(opId || '').trim();
+  if (!id) return false;
+  const r = await pool.query('SELECT 1 FROM offline_sync_ops WHERE op_id = $1 LIMIT 1', [id]);
+  return r.rowCount > 0;
+}
+
+async function recordOfflineSyncOp(opId, school, userId, opKind) {
+  const id = String(opId || '').trim();
+  if (!id) return false;
+  if (school !== 'GIRLS') throw new Error('Invalid school for offline sync op');
+  const r = await pool.query(
+    `INSERT INTO offline_sync_ops (op_id, school, user_id, op_kind)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (op_id) DO NOTHING
+     RETURNING op_id`,
+    [id, school, String(userId || ''), String(opKind || 'OP')]
+  );
+  return r.rowCount > 0;
+}
+
 module.exports = {
   pool, SCHOOLS,
   REQUIRED_DB_NAME, ALLOWED_DB_HOST, ALLOWED_DB_PORT,
@@ -1655,6 +1687,7 @@ module.exports = {
   getSchoolSettings, setSchoolSettings,
   saveBackup, listBackups, getBackup,
   auditSync, listSyncAudit,
+  hasOfflineSyncOp, recordOfflineSyncOp,
   listSchoolAnnouncements, getSchoolAnnouncement, createSchoolAnnouncement,
   updateSchoolAnnouncement, deleteSchoolAnnouncement,
   recordSchoolAnnouncementView, listSchoolAnnouncementViews, listStudentAnnouncementViewIds,
